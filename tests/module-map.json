@@ -15,7 +15,8 @@
         "tests.test_task_flow",
         "tests.test_flow_machine",
         "tests.test_flow_parallel.ParallelFlowTests",
-        "tests.test_current_flow_contract"
+        "tests.test_current_flow_contract",
+        "tests.test_flow_names"
       ],
       "depends_on": [],
       "browser_targets": []
@@ -51,12 +52,11 @@
     },
     "repository.tasks": {
       "source_globs": [
-        "src/taskweave/infrastructure/repositories/tasks.py",
-        "src/taskweave/infrastructure/repository.py"
+        "src/taskweave/infrastructure/repositories/tasks.py"
       ],
       "targets": [
         "tests.repositories.test_task_repository",
-        "tests.repositories.test_storage_compatibility",
+        "tests.repositories.test_shared_repository_transaction",
         "tests.test_task_copy_lifecycle"
       ],
       "depends_on": [
@@ -70,8 +70,7 @@
     },
     "repository.steps": {
       "source_globs": [
-        "src/taskweave/infrastructure/repositories/steps.py",
-        "src/taskweave/infrastructure/repository.py"
+        "src/taskweave/infrastructure/repositories/steps.py"
       ],
       "targets": [
         "tests.repositories.test_repository_contracts",
@@ -90,8 +89,7 @@
       "source_globs": [
         "src/taskweave/infrastructure/repositories/plans.py",
         "src/taskweave/infrastructure/repositories/plan_generations.py",
-        "src/taskweave/infrastructure/repositories/plan_helpers.py",
-        "src/taskweave/infrastructure/plan_repository.py"
+        "src/taskweave/infrastructure/repositories/plan_helpers.py"
       ],
       "targets": [
         "tests.repositories.test_plan_repository",
@@ -122,7 +120,6 @@
       "source_globs": [
         "src/taskweave/infrastructure/repositories/step_contexts.py",
         "src/taskweave/infrastructure/repositories/plan_contexts.py",
-        "src/taskweave/infrastructure/repository.py",
         "src/taskweave/infrastructure/plan_repository.py"
       ],
       "targets": [
@@ -158,6 +155,7 @@
     "repository.runs": {
       "source_globs": [
         "src/taskweave/infrastructure/repositories/runs.py",
+        "src/taskweave/infrastructure/repositories/execution_page.py",
         "src/taskweave/infrastructure/repositories/flow_runs.py"
       ],
       "targets": [
@@ -165,7 +163,7 @@
         "tests.test_execution_control",
         "tests.test_executor_recovery",
         "tests.test_flow_storage",
-        "tests.test_control_db_migration"
+        "tests.test_sqlite_schema"
       ],
       "depends_on": [
         "repository.tasks",
@@ -202,7 +200,6 @@
         "src/taskweave/application/operations.py",
         "src/taskweave/application/service.py",
         "src/taskweave/application/__init__.py",
-        "src/taskweave/application/demo.py",
         "src/taskweave/infrastructure/http.py",
         "src/taskweave/application/composition.py",
         "src/taskweave/application/organization.py",
@@ -329,7 +326,6 @@
       "source_globs": [
         "src/taskweave/application/runs.py",
         "src/taskweave/application/service.py",
-        "src/taskweave/infrastructure/runtime.py",
         "src/taskweave/infrastructure/worker.py",
         "src/taskweave/infrastructure/locking.py",
         "src/taskweave/infrastructure/context_sessions.py",
@@ -356,10 +352,19 @@
         "tests.test_runtime_architecture",
         "tests.test_flow_execution",
         "tests.test_flow_recovery",
-        "tests.test_flow_parallel",
+        "tests.test_flow_parallel.ParallelFlowTests",
+        "tests.test_flow_parallel.ParallelWorkerTests",
+        "tests.test_flow_parallel.ParallelRecoveryTests",
+        "tests.test_flow_parallel.ParallelOutputTests",
+        "tests.test_flow_parallel.ParallelControlTests",
+        "tests.test_flow_parallel.ParallelCapacityTests",
+        "tests.test_flow_parallel.ParallelAuthoringTests",
+        "tests.test_flow_parallel.ParallelReviewRegressionTests",
+        "tests.test_flow_parallel.SerialConditionalResourceTests",
         "tests.test_flow_parallel_context",
         "tests.test_debug_scenes",
-        "tests.test_scene_reservations"
+        "tests.test_scene_reservations",
+        "tests.test_windows_startup"
       ],
       "depends_on": [
         "repository.tasks",
@@ -389,7 +394,8 @@
         "tests.presentation.test_task_organization",
         "tests.presentation.test_task_import",
         "tests.presentation.test_catalog",
-        "tests.presentation.test_chat_export"
+        "tests.presentation.test_chat_export",
+        "tests.ui.test_task_workspace_refresh"
       ],
       "depends_on": [
         "application.tasks",
@@ -397,21 +403,23 @@
         "presentation.interactions"
       ],
       "browser_targets": [
-        "tests.test_workbench_browser.WorkbenchAcceptance.test_real_task_authoring_ai_trial_run_history_and_configuration"
+        "tests.test_workbench_browser.WorkbenchAcceptance.test_real_task_authoring_ai_trial_run_history_and_configuration",
+        "tests.test_ui_refresh_browser.UIRefreshBrowserTests.test_task_switch_keeps_sidebar_filter_and_scroll"
       ]
     },
     "ui.editor": {
       "source_globs": [
         "src/taskweave/desktop/components/step_editor.py",
+        "src/taskweave/desktop/components/step_text_draft.py",
         "src/taskweave/desktop/components/step_list.py",
         "src/taskweave/desktop/components/step_ai.py",
-        "src/taskweave/desktop/dependencies.py",
         "src/taskweave/desktop/components/debug_drawer.py",
         "src/taskweave/desktop/components/flow_tree.py",
         "src/taskweave/desktop/components/flow_controls.py",
         "src/taskweave/desktop/components/flow_branches.py",
         "src/taskweave/desktop/components/branch_form.py",
         "src/taskweave/presentation/flow_editor.py",
+        "src/taskweave/presentation/flow_conditions.py",
         "src/taskweave/desktop/components/step_derivation.py",
         "src/taskweave/desktop/components/step_reuse.py"
       ],
@@ -427,6 +435,7 @@
         "tests.test_workspace_navigation",
         "tests.presentation.test_step_actions",
         "tests.ui.test_flow_editor",
+        "tests.ui.test_flow_name_editing",
         "tests.ui.test_flow_branches",
         "tests.ui.test_branch_form",
         "tests.ui.test_flow_tree_branches",
@@ -445,8 +454,14 @@
       "browser_targets": [
         "tests.test_workbench_browser.WorkbenchAcceptance.test_real_task_authoring_ai_trial_run_history_and_configuration",
         "tests.test_input_ui.InputUi.test_dependency_picker_and_task_then_step_input",
+        "tests.test_input_ui.SchemaJsonUi.test_hidden_json_editors_are_readable_and_editable",
         "tests.test_flow_canvas_layout",
-        "tests.test_flow_canvas_browser"
+        "tests.test_flow_canvas_browser",
+        "tests.test_ui_refresh_browser.UIRefreshBrowserTests.test_standalone_ai_candidate_code_and_diff_scroll_to_end",
+        "tests.test_ui_refresh_browser.UIRefreshBrowserTests.test_step_tools_are_unique_and_tab_changes_preserve_code_draft",
+        "tests.test_ui_refresh_browser.UIRefreshBrowserTests.test_trial_and_chat_repair_use_the_last_code_editor_keystroke",
+        "tests.test_ui_refresh_browser.UIRefreshBrowserTests.test_invalid_input_schema_keeps_draft_and_does_not_start_trial",
+        "tests.test_step_text_draft_browser"
       ]
     },
     "ui.debug": {
@@ -495,7 +510,6 @@
     },
     "ui.planning": {
       "source_globs": [
-        "src/taskweave/desktop/planning.py",
         "src/taskweave/desktop/pages/planning.py",
         "src/taskweave/desktop/components/planning_collection.py",
         "src/taskweave/desktop/components/planning_generations.py"
@@ -510,7 +524,8 @@
         "tests.presentation.test_collection_form",
         "tests.ui.test_collection_form",
         "tests.presentation.test_catalog",
-        "tests.presentation.test_chat_export"
+        "tests.presentation.test_chat_export",
+        "tests.ui.test_catalog_page_updates"
       ],
       "depends_on": [
         "application.planning",
@@ -518,7 +533,10 @@
         "shared.ui",
         "presentation.interactions"
       ],
-      "browser_targets": []
+      "browser_targets": [
+        "tests.test_ui_refresh_browser.UIRefreshBrowserTests.test_plan_switch_keeps_sidebar_and_search",
+        "tests.test_catalog_pages_browser"
+      ]
     },
     "ui.contexts": {
       "source_globs": [
@@ -557,6 +575,7 @@
       "source_globs": [
         "src/taskweave/desktop/pages/executions.py",
         "src/taskweave/desktop/pages/history.py",
+        "src/taskweave/desktop/components/execution_batch_delete.py",
         "src/taskweave/desktop/components/execution_details.py",
         "src/taskweave/desktop/components/run_inputs.py",
         "src/taskweave/desktop/components/sequence_execution.py"
@@ -573,7 +592,8 @@
         "tests.presentation.test_input_dialog",
         "tests.ui.test_unified_executions",
         "tests.ui.test_execution_entry",
-        "tests.ui.test_sequence_execution_entry"
+        "tests.ui.test_sequence_execution_entry",
+        "tests.ui.test_execution_local_updates"
       ],
       "depends_on": [
         "application.runs",
@@ -584,7 +604,13 @@
       ],
       "browser_targets": [
         "tests.test_workbench_browser.WorkbenchAcceptance.test_real_task_authoring_ai_trial_run_history_and_configuration",
-        "tests.test_unified_executions_browser"
+        "tests.test_unified_executions_browser",
+        "tests.test_ui_refresh_browser.UIRefreshBrowserTests.test_execution_filters_do_not_mount_duplicate_toolbars",
+        "tests.test_ui_refresh_browser.UIRefreshBrowserTests.test_other_run_push_keeps_focused_execution_row",
+        "tests.test_ui_refresh_browser.UIRefreshBrowserTests.test_execution_history_page_size_more_and_search_past_loaded_rows",
+        "tests.test_ui_refresh_browser.UIRefreshBrowserTests.test_execution_status_catches_up_after_socket_reconnect",
+        "tests.test_ui_refresh_browser.UIRefreshBrowserTests.test_result_snapshot_and_image_reads_follow_browser_actions",
+        "tests.test_ui_refresh_browser.UIRefreshBrowserTests.test_cross_page_run_alert_opens_run_and_clears_after_resolution"
       ]
     },
     "ui.results": {
@@ -601,7 +627,9 @@
         "repository.results",
         "shared.ui"
       ],
-      "browser_targets": []
+      "browser_targets": [
+        "tests.test_ui_refresh_browser.UIRefreshBrowserTests.test_long_step_result_tabs_scroll_to_the_end"
+      ]
     },
     "ui.environments": {
       "source_globs": [
@@ -613,13 +641,17 @@
         "tests.test_task_config_refresh",
         "tests.test_task_transfer",
         "tests.test_workbench_changes.WorkbenchChanges.test_environment_credentials_use_generic_variable_rows",
-        "tests.presentation.test_environment"
+        "tests.presentation.test_environment",
+        "tests.ui.test_catalog_page_updates"
       ],
       "depends_on": [
         "application.environments",
         "shared.ui"
       ],
-      "browser_targets": []
+      "browser_targets": [
+        "tests.test_ui_refresh_browser.UIRefreshBrowserTests.test_environment_switch_keeps_sidebar_and_search",
+        "tests.test_catalog_pages_browser"
+      ]
     },
     "ui.plugins": {
       "source_globs": [
@@ -632,13 +664,16 @@
         "tests.test_plugin_contract",
         "tests.test_utility",
         "tests.test_workbench_changes.WorkbenchChanges.test_playwright_task_parameters_override_environment",
-        "tests.presentation.test_plugin_selection"
+        "tests.presentation.test_plugin_selection",
+        "tests.ui.test_catalog_page_updates"
       ],
       "depends_on": [
         "shared.contracts",
         "shared.ui"
       ],
-      "browser_targets": []
+      "browser_targets": [
+        "tests.test_catalog_pages_browser"
+      ]
     },
     "ui.settings": {
       "source_globs": [
@@ -655,7 +690,8 @@
         "tests.test_desktop_security",
         "tests.presentation.test_settings_boundary",
         "tests.ui.test_platform",
-        "tests.presentation.test_settings_flow"
+        "tests.presentation.test_settings_flow",
+        "tests.test_server_logs"
       ],
       "depends_on": [
         "shared.storage",
@@ -693,19 +729,22 @@
         "src/taskweave/infrastructure/sql/*.sql",
         "src/taskweave/infrastructure/storage.py",
         "src/taskweave/infrastructure/unit_of_work.py",
+        "src/taskweave/infrastructure/run_changes.py",
         "src/taskweave/infrastructure/repositories/__init__.py",
-        "src/taskweave/infrastructure/repository.py",
         "src/taskweave/infrastructure/sqlite_storage.py"
       ],
       "targets": [
         "tests.repositories.test_unit_of_work",
-        "tests.repositories.test_storage_compatibility",
+        "tests.repositories.test_run_changes",
+        "tests.repositories.test_shared_repository_transaction",
         "tests.test_storage_integrity",
-        "tests.test_control_db_migration",
+        "tests.test_sqlite_schema",
         "tests.test_workbench_changes.WorkbenchChanges.test_workspace_migration_copies_then_removes_only_after_new_workspace_starts",
         "tests.test_storage_layering",
         "tests.test_schema_flow_maintenance",
-        "tests.test_workspace_maintenance"
+        "tests.test_workspace_maintenance",
+        "tests.test_configuration_export",
+        "tests.test_windows_startup"
       ],
       "depends_on": [],
       "browser_targets": []
@@ -716,12 +755,12 @@
         "src/taskweave/core/repositories.py",
         "src/taskweave/core/ports.py",
         "src/taskweave/plugins/__init__.py",
-        "src/taskweave/plugins/demo.py",
         "src/taskweave/plugins/manager.py",
         "src/taskweave/plugins/registry.py",
         "src/taskweave/plugins/sdk.py",
         "src/taskweave/infrastructure/repositories/collaboration.py",
         "src/taskweave/core/run_ports.py",
+        "src/taskweave/core/execution_queries.py",
         "src/taskweave/core/authoring_ports.py",
         "src/taskweave/core/data_contracts.py",
         "src/taskweave/core/json_types.py",
@@ -752,12 +791,12 @@
         "src/taskweave/desktop/display.py",
         "src/taskweave/desktop/forms.py",
         "src/taskweave/desktop/workbench.py",
+        "src/taskweave/desktop/run_changes.py",
+        "src/taskweave/desktop/components/run_attention.py",
         "src/taskweave/desktop/state.py",
         "src/taskweave/desktop/launcher.py",
-        "src/taskweave/desktop/chat.py",
         "src/taskweave/desktop/components/chat_export.py",
         "src/taskweave/desktop/dialogs.py",
-        "src/taskweave/desktop/dependencies.py",
         "src/taskweave/desktop/theme.py",
         "src/taskweave/desktop/platform.py",
         "src/taskweave/desktop/settings.py",
@@ -767,6 +806,7 @@
       ],
       "targets": [
         "tests.ui.test_navigation",
+        "tests.ui.test_run_changes",
         "tests.ui.test_workbench_home",
         "tests.ui.test_button_dispatch",
         "tests.ui.test_chat_export",
@@ -774,11 +814,15 @@
         "tests.test_architecture_boundaries",
         "tests.test_display",
         "tests.ui.test_array_inputs",
-        "tests.ui.test_startup_inputs"
+        "tests.ui.test_startup_inputs",
+        "tests.test_windows_startup",
+        "tests.test_server_logs"
       ],
       "depends_on": [],
       "browser_targets": [
-        "tests.test_flow_canvas_layout"
+        "tests.test_flow_canvas_layout",
+        "tests.test_ui_refresh_browser.UIRefreshBrowserTests.test_home_counts_step_reviews_and_updates_after_each_decision",
+        "tests.test_workbench_button_focus_browser"
       ]
     },
     "plugins.playwright": {
@@ -830,6 +874,20 @@
         "tests.test_tidb",
         "tests.test_tidb_execution",
         "tests.test_plugin_contract"
+      ],
+      "depends_on": [
+        "shared.contracts"
+      ],
+      "browser_targets": []
+    },
+    "plugins.redis": {
+      "source_globs": [
+        "plugins/redis/**"
+      ],
+      "targets": [
+        "tests.test_redis_plugin",
+        "tests.test_redis_execution",
+        "tests.test_data_plugins_packaging"
       ],
       "depends_on": [
         "shared.contracts"
@@ -969,12 +1027,12 @@
       ],
       "browser_targets": []
     },
-    "plugins.baota_dashboard": {
+    "plugins.bt_panel": {
       "source_globs": [
-        "plugins/baota_dashboard/**"
+        "plugins/bt_panel/**"
       ],
       "targets": [
-        "tests.test_baota_dashboard",
+        "tests.test_bt_panel",
         "tests.test_devops_discovery"
       ],
       "depends_on": [
@@ -1015,12 +1073,12 @@
         "tests.test_uniapp_tools"
       ]
     },
-    "plugins.wechat_dev": {
+    "plugins.miniprogram": {
       "source_globs": [
-        "plugins/wechat_dev/**"
+        "plugins/miniprogram/**"
       ],
       "targets": [
-        "tests.test_wechat_dev",
+        "tests.test_miniprogram",
         "tests.test_wechat_release",
         "tests.test_devops_discovery"
       ],
@@ -1029,12 +1087,13 @@
         "plugins.process"
       ],
       "browser_targets": [
-        "tests.test_wechat_dev_tools"
+        "tests.test_miniprogram_tools"
       ]
     },
-    "examples.devops": {
+    "plugins.workflows": {
       "source_globs": [
-        "examples/devops/**"
+        "tests/fixtures/devops_steps.py",
+        "tests/test_devops_workflows.py"
       ],
       "targets": [
         "tests.test_devops_workflows.DevopsWorkflowTests"
@@ -1042,12 +1101,11 @@
       "depends_on": [
         "plugins.process",
         "plugins.ssh",
-        "plugins.baota_dashboard",
+        "plugins.bt_panel",
         "plugins.wordpress",
         "plugins.uniapp",
-        "plugins.wechat_dev",
-        "plugins.playwright",
-        "plugins.tidb"
+        "plugins.miniprogram",
+        "plugins.playwright"
       ],
       "browser_targets": [
         "tests.test_devops_workflows.DevopsControlledBrowserTests"
@@ -1060,7 +1118,8 @@
       "targets": [
         "tests.test_macos_bundle",
         "tests.test_macos_packaging",
-        "tests.test_pdf_packaging"
+        "tests.test_pdf_packaging",
+        "tests.test_windows_startup"
       ],
       "depends_on": [],
       "browser_targets": []
@@ -1167,7 +1226,8 @@
         "tests.ui.test_parallel_branch_form",
         "tests.ui.test_sequence_flow_canvas",
         "tests.ui.test_sequence_startup_inputs",
-        "tests.ui.test_sequence_execution_entry"
+        "tests.ui.test_sequence_execution_entry",
+        "tests.ui.test_sequence_local_updates"
       ],
       "depends_on": [
         "application.sequences",
@@ -1177,7 +1237,8 @@
       "browser_targets": [
         "tests.test_sequences_browser",
         "tests.test_sequence_canvas_browser",
-        "tests.test_flow_canvas_layout"
+        "tests.test_flow_canvas_layout",
+        "tests.test_ui_refresh_browser.UIRefreshBrowserTests.test_combination_switch_and_save_keep_sidebar"
       ]
     },
     "application.agent": {
@@ -1258,6 +1319,18 @@
       "browser_targets": [
         "tests.test_codegen_browser"
       ]
+    },
+    "plugins.xxl_job": {
+      "source_globs": [
+        "plugins/xxl_job/**"
+      ],
+      "targets": [
+        "tests.test_xxl_job_plugin"
+      ],
+      "depends_on": [
+        "shared.contracts"
+      ],
+      "browser_targets": []
     },
     "plugins.nacos": {
       "source_globs": [

@@ -1,18 +1,18 @@
 """Debug drawer rendering and its view resources, separate from document editing."""
-from typing import Awaitable, Callable
+from typing import Callable
 from nicegui import ui
 
 
 class StepDebugDrawer:
     def __init__(self, *, panel, session, ai_editor, state, editor_state, views,
                  button, environment_select, trial_variables, confirm_end, repaint,
-                 on_visibility: Callable[[bool], None], poll_allowed: Callable[[], bool],
-                 own_timer):
+                 on_visibility: Callable[[bool], None], refresh_trial_evidence):
         self.panel, self.session, self.ai_editor = panel, session, ai_editor
         self.state, self.editor_state, self.views = state, editor_state, views
         self.button, self.environment_select, self.trial_variables = button, environment_select, trial_variables
         self.confirm_end, self.repaint = confirm_end, repaint
-        self.on_visibility, self.poll_allowed, self.own_timer = on_visibility, poll_allowed, own_timer
+        self.on_visibility = on_visibility
+        self.refresh_trial_evidence = refresh_trial_evidence
         self.container = None
 
     @property
@@ -25,7 +25,7 @@ class StepDebugDrawer:
             self.container.style('width: 100%; min-width: 0; max-height: calc(100vh - 300px); overflow-y: auto')
 
     async def refresh(self):
-        await self.panel.refresh_trial()
+        await self.panel.on_changes({('resync', '')})
 
     async def render(self, host, step, baseline, *, current: Callable[[], bool], toolbar_host, logs_host):
         host.clear()
@@ -46,7 +46,12 @@ class StepDebugDrawer:
                 )
             from taskweave.desktop.components.debug_sources import DebugSources
             sources = DebugSources(self.panel.controller, self.state, step, lambda: environment.value, current)
-            self.session.refresh_sources = sources.refresh
+            self.session.refresh_sources = sources.show_scenes
+            async def on_progress(run):
+                await self.session.remember_scene(run)
+                if current():
+                    await self.refresh_trial_evidence()
+            self.panel.on_progress = on_progress
             await sources.render()
             if not current(): return False
             async def refresh_sources(_event):
@@ -63,13 +68,15 @@ class StepDebugDrawer:
                 if not current(): return False
                 self.views['trial_form'] = form
                 form.input_draft.bind(self.state, (step['task_id'], step['step_id']))
-                await sources.render_results()
-                if not current(): return False
+                sources.input_values = lambda: {**form.task_draft_values(), **form.step_draft_values()}
+                form.on_change(sources.render_results)
                 recovered = self.editor_state.reload_debug
                 if recovered and (recovered['task_id'], recovered['step_id']) == (step['task_id'], step['step_id']):
                     form.apply_task_values(recovered['task'])
                     form.apply_step_values(recovered['step'])
                     self.editor_state.reload_debug = None
+                await sources.render_results()
+                if not current(): return False
             with ui.expansion('运行记录与结果', icon='history').classes('tw-debug-records w-full'):
                 self.panel.trial_area = ui.column().classes('w-full')
         with host:
@@ -86,7 +93,7 @@ class StepDebugDrawer:
                 self.views['trial_ai_channel'] = channel
                 self.panel.repair_evidence_area = ui.column().classes('tw-repair-evidence w-full gap-2')
                 supplement = ui.textarea('本轮修复要求', value=self.state.supplements.get(step['step_id'], ''),
-                    placeholder='描述本轮需要保留或调整的内容').props('outlined autogrow debounce=50').classes('w-full')
+                    placeholder='描述本轮需要保留或调整的内容').props('outlined autogrow').classes('w-full')
                 self.views['trial_ai_supplement'] = supplement
                 supplement.on_value_change(lambda event: self.state.supplements.__setitem__(step['step_id'], event.value or ''))
                 with ui.expansion('历史会话', icon='history').classes('tw-repair-history w-full'):
@@ -115,10 +122,4 @@ class StepDebugDrawer:
                 ui.label('调试日志').classes('font-semibold')
                 self.panel.logs_area = ui.column().classes('tw-debug-log-body w-full')
         if not current(): return False
-        async def poll():
-            if (current() and toolbar_host.visible and self.poll_allowed()
-                    and not getattr(self.session, 'flow_dialog_open', False)
-                    and not getattr(self.ai_editor, '_ai_flow_active', False)):
-                await self.panel.poll()
-        self.own_timer(ui.timer(1, poll))
         return True

@@ -10,7 +10,7 @@ from .side_effects import SPECIAL_WRITES, perform as side_effect_perform
 from .protocol import reply
 from .observation import inspect_dom
 from .locators import locate, target_state
-from ._compat import snapshot
+from .locators import snapshot
 from .session import page_for, _live_context_targets
 
 class BrowserAction:
@@ -83,7 +83,7 @@ class BrowserAction:
                 ) from exc
             raise PluginError(
                 "BROWSER_ACTION_FAILED",
-                "Browser action failed; inspect diagnostic screenshot",
+                "Browser action failed; inspect locator and page state",
             ) from exc
 
     async def prepare_page(self, page, inputs):

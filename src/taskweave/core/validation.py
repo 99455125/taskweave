@@ -12,8 +12,9 @@ from referencing import Registry
 
 
 class TaskError(Exception):
-    def __init__(self, code, message=None):
+    def __init__(self, code, message=None, *, effect_not_applied=False):
         self.code = code
+        self.effect_not_applied = effect_not_applied
         super().__init__(message or code)
 
     def document(self):
@@ -67,13 +68,19 @@ def check_schema(schema):
     scan(schema)
 
 
-def validate(value, schema):
+def validate(value, schema, *, partial_object=False):
+    """Validate explicit prefill properties or a complete input document."""
     dumps(value)
     check_schema(schema)
     try:
-        error = next(
-            Draft202012Validator(schema, registry=Registry()).iter_errors(value), None
-        )
+        validator = Draft202012Validator(schema, registry=Registry())
+        if partial_object:
+            errors = validator.descend(value, {
+                "type": "object", "properties": schema.get("properties", {}), "additionalProperties": False,
+            })
+        else:
+            errors = validator.iter_errors(value)
+        error = next(errors, None)
     except Exception as exc:
         raise TaskError(
             "SCHEMA_INVALID", "Schema reference cannot be resolved"
@@ -280,10 +287,10 @@ def merge_input_layers(environment, task_values, step_values):
     return {**environment, **task_values, **step_values}
 
 
-def automatic_inputs(schema, environment, task_values, overrides=None):
-    """Local variables are accessible through inputs; explicit step values win."""
+def automatic_inputs(schema, environment, task_values, overrides=None, *, task_overrides=None):
+    """Preserve default ordering; manual task values beat step defaults."""
     defaults = {key: spec['default'] for key, spec in schema.get('properties', {}).items() if 'default' in spec}
-    values = merge_input_layers(environment, task_values, {**defaults, **(overrides or {})})
+    values = merge_input_layers(environment, task_values, {**defaults, **(task_overrides or {}), **(overrides or {})})
     if schema.get('additionalProperties') is False:
         values = {key: value for key, value in values.items() if key in schema.get('properties', {})}
     return values

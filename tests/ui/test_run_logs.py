@@ -19,7 +19,7 @@ class RunLogTests(unittest.TestCase):
                     viewer = LiveRunLogs(controller, 'r', lambda: True)
                     await viewer.toggle()
                     self.assertTrue(viewer.area.visible)
-                    self.assertFalse(viewer.timer.active)
+                    self.assertFalse(viewer.interaction.following)
                     await viewer.toggle()
                     self.assertFalse(viewer.area.visible)
                     self.assertEqual(controller.call.await_count, 1)
@@ -42,19 +42,19 @@ class RunLogTests(unittest.TestCase):
                 'cursor': 17, 'has_more': False, 'reset': False, 'status': 'RUNNING'}))
             with client:
                 viewer = LiveRunLogs(controller, 'r', lambda: current[0], allowed=lambda: visible[0])
-                await viewer.poll()
+                await viewer.on_change()
                 controller.call.assert_not_awaited()
                 await viewer.toggle()
                 self.assertIn('中文日志', viewer.output.value)
                 self.assertEqual(viewer.cursor, 17)
                 visible[0] = False
-                await viewer.poll()
+                await viewer.on_change()
                 self.assertEqual(controller.call.await_count, 1)
                 visible[0] = True
-                await viewer.poll()
+                await viewer.on_change()
                 self.assertEqual(controller.call.await_args.kwargs['after'], 17)
                 await viewer.toggle()
-                await viewer.poll()
+                await viewer.on_change()
                 self.assertEqual(controller.call.await_count, 2)
                 current[0] = False
                 await viewer.toggle()
@@ -81,7 +81,7 @@ class RunLogTests(unittest.TestCase):
                 viewer = LiveRunLogs(controller, 'r', lambda: current[0])
                 pending = asyncio.create_task(viewer.toggle())
                 await entered.wait()
-                await viewer.poll()
+                await viewer.on_change()
                 self.assertEqual(controller.call.await_count, 1)
                 current[0] = False
                 release.set()
@@ -89,6 +89,30 @@ class RunLogTests(unittest.TestCase):
                 self.assertEqual(viewer.output.value, '')
                 self.assertEqual(viewer.cursor, 0)
                 viewer.dispose()
+        try:
+            asyncio.run(scenario())
+        finally:
+            client.delete()
+
+
+    def test_one_notification_drains_all_pages_in_cursor_order(self):
+        from taskweave.desktop.components.run_logs import LiveRunLogs
+        client = Client(page('/log-backlog'))
+        calls = []
+        async def read(operation, *, run_id, after, limit):
+            calls.append(after)
+            return {'events': [{'kind': 'Page', 'index': after}], 'cursor': after + 100,
+                    'has_more': after < 200, 'status': 'RUNNING', 'reset': False}
+        async def scenario():
+            with client:
+                viewer = LiveRunLogs(SimpleNamespace(call=read), 'r', lambda: True)
+                await viewer.on_change()
+                self.assertEqual(calls, [])
+                await viewer.toggle()
+                self.assertEqual(calls, [0, 100, 200])
+                self.assertEqual(viewer.cursor, 300)
+                await viewer.on_change()
+                self.assertEqual(calls[-1], 300)
         try:
             asyncio.run(scenario())
         finally:

@@ -2,13 +2,13 @@
 import asyncio
 import os
 import time
-from taskweave.plugins.demo import DemoPlugin, Echo, TextPlugin
+from tests._plugin_fixture import FixturePlugin, Echo, TextPlugin
 from taskweave.plugins.registry import Registry
 from taskweave.core.capability_contracts import CapabilitySpec
 
 
 class Timed(Echo):
-    spec = CapabilitySpec("demo.timed", "Local timed action", {"type": "object"}, {"type": "object"}, "READ")
+    spec = CapabilitySpec("fixture.timed", "Local timed action", {"type": "object"}, {"type": "object"}, "READ")
 
     async def execute(self, ctx, inputs):
         started = time.monotonic()
@@ -16,10 +16,10 @@ class Timed(Echo):
         return {"started": started, "finished": time.monotonic(), "pid": os.getpid()}
 
 
-class ParallelDemo(DemoPlugin):
+class ParallelFixture(FixturePlugin):
     def actions(self):
-        return {**super().actions(), "demo.timed": Timed()}
+        return {**super().actions(), "fixture.timed": Timed()}
 
 
 def build_registry():
-    return Registry([ParallelDemo(), TextPlugin()])
+    return Registry([ParallelFixture(), TextPlugin()])

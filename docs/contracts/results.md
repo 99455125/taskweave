@@ -18,7 +18,7 @@ ResultRef包含result_id、handler_id、kind、locator、media_type，可带chec
 
 ## 展示声明
 
-每项view需非空且不重复的title、已注册renderer。通常用pointer引用data中的可解析JSON Pointer；图片view也可用output直接引用本次outputs中的图片文件名，与pointer互斥。宿主校验该输出确为本次保存的图片文件，不包装或修改业务data。内置renderer为core.json、core.table、core.image和core.report；插件可注册自己的renderer。查看结果读取持久数据，不重新执行动作。浏览器插件通过可选result_artifacts钩子为实际涉及页面追加图片输出和view；失败证据钩子也可返回带views的StepResult，诊断保存不生成成功回执。自动截图不要求业务步骤额外声明page_screenshot能力，显式截图仍按原能力授权校验。
+每项view需非空且不重复的title、已注册renderer。通常用pointer引用data中的可解析JSON Pointer；图片view也可用output直接引用本次outputs中的图片文件名，与pointer互斥。宿主校验该输出确为本次保存的图片文件，不包装或修改业务data。内置renderer为core.json、core.table、core.image和core.report；插件可注册自己的renderer。查看结果读取持久数据，不重新执行动作。Playwright 步骤按能力授权显式截图，并通过 outputs 和 views 声明保存与展示。失败证据钩子可返回带 views 的 StepResult，诊断保存不生成成功回执。
 
 错误信息ErrorInfo区分code、message、phase和effect_state；副作用状态为NOT_STARTED、SUCCEEDED、FAILED、UNKNOWN，不能与运行状态混为一谈。
 

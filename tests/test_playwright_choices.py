@@ -5,7 +5,8 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 from playwright.async_api import async_playwright
-from taskweave_playwright import PlaywrightPlugin, snapshot
+from taskweave_playwright import PlaywrightPlugin
+from taskweave_playwright.locators import snapshot
 
 
 class PlaywrightChoiceTests(unittest.IsolatedAsyncioTestCase):

@@ -15,45 +15,90 @@ class ResultViewer:
     def __init__(self, controller, button):
         self.controller, self.button = controller, button
 
-    async def step_result_dialog(self, run, step, attempt_id=None):
-        current = await self.controller.call('run.get', run_id=run['run_id'])
+    async def step_result_dialog(self, run, step, attempt_id=None, *, is_current=lambda: True):
+        if not is_current():
+            return
         if attempt_id is None:
-            attempt = next((a for a in reversed(current['attempts']) if a['step_id'] == step['step_id'] and a['valid'] and a['status'] == 'SUCCEEDED'), None)
+            current = await self.controller.call('run.get', run_id=run['run_id'], projection='progress')
+            if not is_current():
+                return
+            attempt = next((a for a in reversed(current['attempts']) if a['step_id'] == step['step_id']
+                            and a['valid'] and a['status'] == 'SUCCEEDED'), None)
             attempt_id = attempt['attempt_id'] if attempt else None
-        refs = [r for r in current['results'] if r['attempt_id'] == attempt_id]
-        stored = {}
-        for ref in refs:
-            value = await self.controller.call('result.read', result_id=ref['result_id'])
-            ref['name'] = value.get('name', Path(ref['locator']).name)
-            value['result_id'] = ref['result_id']
-            stored[ref['name']] = value
-        data = stored.get('data', {}).get('data')
-        views = stored.get('data', {}).get('views', [])
+        refs = []
+        if attempt_id:
+            response = await self.controller.call('run.get', run_id=run['run_id'],
+                                                  projection='results', attempt_id=attempt_id)
+            if not is_current():
+                return
+            refs = [r for r in response['results'] if r['attempt_id'] == attempt_id]
+        by_name = {Path(ref['locator']).name: ref for ref in refs}
+        primary = {}
+        if 'data' in by_name:
+            primary = await self.controller.call('result.read', result_id=by_name['data']['result_id'])
+            if not is_current():
+                return
+        data, views = primary.get('data'), primary.get('views', [])
         renderers = self.controller.result_renderers
-        with ui.dialog() as dialog, ui.card().classes('w-full max-w-5xl'):
-            ui.label(step['name'] + ' · 运行结果').classes('text-lg font-medium')
-            if not refs:
-                ui.label('本步骤已成功完成，没有保存结果。')
-            else:
-                with ui.tabs().classes('w-full') as tabs:
-                    view_tabs = [ui.tab(v['title']) for v in views]
-                    raw_tab = ui.tab('原始数据')
-                with ui.tab_panels(tabs, value=(view_tabs + [raw_tab])[0]).classes('w-full'):
-                    for view, tab in zip(views, view_tabs):
-                        with ui.tab_panel(tab):
+        dialog = ui.dialog()
+        opened = False
+        try:
+            with dialog, ui.card().classes('w-full max-w-5xl'):
+                ui.label(step['name'] + ' · 运行结果').classes('text-lg font-medium')
+                if not refs:
+                    ui.label('本步骤已成功完成，没有保存结果。')
+                else:
+                    panels, rendered, images = {}, set(), {}
+                    choices = {f'view-{i}': view for i, view in enumerate(views)}
+                    with ui.tabs().classes('w-full') as tabs:
+                        for key, view in choices.items():
+                            ui.tab(key, label=view['title'])
+                        ui.tab('raw', label='原始数据')
+                    first = next(iter(choices), 'raw')
+                    with ui.tab_panels(tabs, value=first).classes('w-full').style('overflow-y: auto'):
+                        for key in (*choices, 'raw'):
+                            panels[key] = ui.tab_panel(key)
+
+                    async def paint(key):
+                        if key not in panels or key in rendered or not is_current() or dialog.is_deleted:
+                            return
+                        rendered.add(key)
+                        with panels[key]:
+                            if key == 'raw':
+                                ui.code(document_text(data), language='json').classes('w-full')
+                                return
                             try:
                                 from taskweave.core.validation import pointer
-                                payload = ({'output': view['output']} if 'output' in view
-                                           else pointer(data, view.get('pointer', '')))
+                                view = choices[key]
+                                payload = ({'output': view['output']} if 'output' in view else
+                                           pointer(data, view.get('pointer', '')))
                                 kind = renderers.get(view['renderer'], {}).get('type', 'json')
-                                await self.render_result_view(kind, payload, stored)
+                                if kind == 'image' and not (isinstance(payload, dict) and 'image_base64' in payload):
+                                    name = (view['output'] if 'output' in view else
+                                            image_reference(payload, by_name)['output'])
+                                    if name not in images:
+                                        ref = by_name[name]
+                                        image = await self.controller.call('result.read', result_id=ref['result_id'])
+                                        if not is_current() or dialog.is_deleted:
+                                            return
+                                        images[name] = dict(image, result_id=ref['result_id'])
+                                    payload = {'output': name}
+                                await self.render_result_view(kind, payload, images)
                             except (TaskError, ValueError, TypeError, KeyError) as exc:
                                 ui.label('该展示暂不可用：' + str(exc)).classes('text-red-700')
                                 ui.code(document_text(data), language='json').classes('w-full')
-                    with ui.tab_panel(raw_tab):
-                        ui.code(document_text(data), language='json').classes('w-full')
-            ui.button('关闭', on_click=dialog.close).props('outline')
-        dialog.open()
+
+                    tabs.on_value_change(lambda event: paint(event.value))
+                    await paint(first)
+                ui.button('关闭', on_click=dialog.close).props('outline')
+            if not is_current() or dialog.is_deleted:
+                return
+            dialog.open()
+            opened = True
+        finally:
+            if not opened and not dialog.is_deleted:
+                dialog.delete()
+
     async def render_result_view(self, kind, payload, stored):
         if kind == 'table':
             if not isinstance(payload, dict) or not isinstance(payload.get('rows'), list):

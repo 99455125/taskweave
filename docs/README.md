@@ -19,7 +19,7 @@
 
 | 项目 | 现行值 | 权威实现 |
 | --- | --- | --- |
-| Python / 主包 | Python ≥3.10，TaskWeave 0.1.0 | [pyproject.toml](../pyproject.toml) |
+| Python / 主包 | Python ≥3.10，TaskWeave v0.0.1 | [pyproject.toml](../pyproject.toml) |
 | 控制库 / 任务数据 | 各自单一现行结构 | [control.sql](../src/taskweave/infrastructure/sql/control.sql)、[task-data.sql](../src/taskweave/infrastructure/sql/task-data.sql) |
 | 插件API | 1 | [registry.py](../src/taskweave/plugins/registry.py) |
 | 步骤内容 | `python-async-v1` | [validation.py](../src/taskweave/core/validation.py) |

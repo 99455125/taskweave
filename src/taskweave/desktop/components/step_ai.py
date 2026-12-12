@@ -87,7 +87,7 @@ class StepAIEditor:
     def __init__(self, controller, button, save_editor, environment_id, controls, identity,
                  *, debug_state=None, trials=None, reset_conversation=None, confirmation_step=None,
                  author_step=None, authoring_request=None, draft_values=None,
-                 review_host=None, start_debug=None):
+                 review_host=None, start_debug=None, flush_draft=None):
         self.controller, self.button, self.save_editor = controller, button, save_editor
         self.environment_id, self.controls = environment_id, controls
         self.identity = identity
@@ -97,6 +97,7 @@ class StepAIEditor:
         self.interaction = AIInteraction()
         self.author_step, self.authoring_request = author_step, authoring_request
         self.draft_values = draft_values
+        self.flush_draft = flush_draft
         self.review_host, self.start_debug = review_host, start_debug
         self._adopting = False
         self.repair_forms = {}
@@ -126,6 +127,10 @@ class StepAIEditor:
             if on_saved:
                 on_saved()
             close()
+            if self.flush_draft and self.identity() == identity:
+                await self.flush_draft()
+            if self.identity() != identity:
+                return
             if self._current_code() != source:
                 ui.notify('候选代码已保存；当前草稿又有修改，已保留草稿，未开始调试。', type='warning')
                 return
@@ -136,7 +141,7 @@ class StepAIEditor:
                     await self.start_debug(saved, identity)
                 except Exception as exc:
                     raise TaskError('ADOPTED_DEBUG_START_FAILED', f'代码已采纳并保存，调试启动失败：{exc}') from exc
-            else:
+            elif self.review_host is None:
                 await repaint()
             return saved
         finally:
@@ -195,6 +200,8 @@ class StepAIEditor:
 
     async def _validate_retained_request(self, request, identity):
         from taskweave.presentation.requests import validate_candidate
+        if self.flush_draft and self.identity() == identity:
+            await self.flush_draft()
         return await validate_candidate(
             self.controller.call, request,
             lambda: self.identity() == identity and self.retained_request() is request,
@@ -326,7 +333,6 @@ class StepAIEditor:
             await self.present_content_candidate(saved, proposal, identity, repaint)
 
     async def confirm_step(self, repaint):
-        from taskweave.core.validation import TaskError
         identity = self.identity()
         saved = await self.confirmation_step()
         if self.identity() != identity:
@@ -336,15 +342,17 @@ class StepAIEditor:
             return
         if decision.status == 'manual':
             with ui.dialog() as dialog, ui.card().classes("w-full max-w-xl"):
-                ui.label("当前已保存的步骤尚未调试通过，是否手动确认验证通过？")
+                ui.label("是否人工确认此已保存版本？")
                 with ui.row().classes("w-full items-center gap-2 flex-wrap"):
                     ui.button("取消",on_click=lambda:dialog.submit(False)).props("outline")
-                    ui.button("确认验证通过",on_click=lambda:dialog.submit(True)).props("outline text-color=teal-8").style("background: #f0fdfa; border: 1px solid #0f766e")
+                    ui.button("人工确认此版本",on_click=lambda:dialog.submit(True)).props("outline text-color=teal-8").style("background: #f0fdfa; border: 1px solid #0f766e")
             decision = await self._flow().confirm_manual(
                 decision, approved=bool(await dialog), environment_id=self.environment_id())
         if decision.status != 'confirmed':
             return
-        ui.notify("步骤验证成功",type="positive")
+        message = ('已人工确认此步骤版本' if decision.saved['validation_source'] == 'MANUAL'
+                   else '已依据调试证据确认此步骤版本')
+        ui.notify(message, type="positive")
         controls = self.controls()
         if controls is not None:
             self.pending_identity = None
@@ -547,10 +555,6 @@ class StepAIEditor:
 
     @exclusive_ai_flow
     async def generate_goal_dialog(self):
-        before_save = self.identity()
-        saved = await self.save_editor()
-        if self.identity() != before_save:
-            return
         identity = self.identity()
         self.pending_identity = identity
         draft = self.interaction.choice(identity)
@@ -574,6 +578,9 @@ class StepAIEditor:
         if not choice or self.identity() != identity:
             return
         mode, supplement = choice
+        saved = await self.save_editor()
+        if self.identity() != identity or saved['step_id'] != identity[1]:
+            return
         proposal = await self._flow().generate_goal(
             saved, identity, supplement=supplement,
             environment_id=self.environment_id(), web_chat=mode == 'chat')
@@ -620,10 +627,14 @@ class StepAIEditor:
             async def accept():
                 await self._validate_retained_request(retained, identity)
                 latest = await self.controller.call("step.get", step_id=saved["step_id"])
+                if self.flush_draft and self.identity() == identity:
+                    await self.flush_draft()
                 controls = self.controls()
                 values = self._flow().goal_candidate(
                     latest, saved, identity, has_draft=bool(controls),
                     description=description_text, notes=notes_text)
+                if any(controls[name].value != saved.get(name, '') for name in values):
+                    raise TaskError('EDIT_CONFLICT', '生成期间步骤描述或说明已修改，请重新生成。')
                 for name, value in values.items():
                     controls[name].value = value
                 await self.save_editor()

@@ -11,6 +11,7 @@ MAX_DEPTH = 8
 MAX_ITERATIONS = 10_000
 DEFAULT_LOOP_ITERATIONS = 100
 DEFAULT_FOREACH_ITEMS = 1_000
+_LABEL_FIELDS = {"name", "description"}
 _POINTER = re.compile(r"~(?![01])")
 
 
@@ -94,6 +95,14 @@ def _check_condition(condition, step_ids, loop_ids, available_steps=None, branch
         raise TaskError("FLOW_CONDITION_INVALID")
 
 
+def validate_flow_label(record: dict, label: str) -> None:
+    """Validate the display fields shared by definitions and frozen canvas records."""
+    if not isinstance(record.get("name"), str) or not record["name"].strip():
+        raise TaskError("FLOW_INVALID", f"{label}名称不能为空")
+    if "description" in record and not isinstance(record["description"], str):
+        raise TaskError("FLOW_INVALID", f"{label}说明必须为文本")
+
+
 def validate_flow(flow: dict, steps: list[dict]) -> None:
     if not isinstance(flow, dict) or set(flow) != {"version", "root"} or flow["version"] != FLOW_VERSION:
         raise TaskError("FLOW_INVALID")
@@ -107,6 +116,7 @@ def validate_flow(flow: dict, steps: list[dict]) -> None:
         if not isinstance(node, dict) or not isinstance(node.get("id"), str) or not node["id"]:
             raise TaskError("FLOW_INVALID")
         if node.get("kind") in {"if", "foreach", "loop"}:
+            validate_flow_label(node, "控制节点")
             depth += 1
         if depth > MAX_DEPTH:
             raise TaskError("FLOW_DEPTH_EXCEEDED")
@@ -133,7 +143,7 @@ def validate_flow(flow: dict, steps: list[dict]) -> None:
             return available | {node["step_id"]}
         elif kind == "if":
             if (not {"id", "kind", "cases", "default"} <= set(node)
-                    or set(node) - {"id", "kind", "cases", "default", "parallel", "outputs"}
+                    or set(node) - _LABEL_FIELDS - {"id", "kind", "cases", "default", "parallel", "outputs"}
                     or type(node.get("parallel", False)) is not bool
                     or not isinstance(node["cases"], list) or not node["cases"]):
                 raise TaskError("FLOW_INVALID")
@@ -141,11 +151,12 @@ def validate_flow(flow: dict, steps: list[dict]) -> None:
             branch_available = {}
             for branch in [*node["cases"], node["default"]]:
                 expected = {"id", "body"} if branch is node["default"] else {"id", "condition", "body"}
-                if (not isinstance(branch, dict) or set(branch) != expected
+                if (not isinstance(branch, dict) or set(branch) - _LABEL_FIELDS != expected
                         or not isinstance(branch.get("id"), str) or not branch["id"]
                         or branch["id"] in identities
                         or not isinstance(branch.get("body"), dict) or branch["body"].get("kind") != "sequence"):
                     raise TaskError("FLOW_INVALID")
+                validate_flow_label(branch, "分支")
                 identities.add(branch["id"])
                 if "condition" in branch:
                     _check_condition(branch["condition"], step_ids, loops, available, branch_outputs)
@@ -161,7 +172,7 @@ def validate_flow(flow: dict, steps: list[dict]) -> None:
             branch_outputs[node["id"]] = set(outputs)
             return available | {"branch:" + node["id"]}
         elif kind == "foreach":
-            if not {"id", "kind", "items", "body"} <= set(node) or set(node) - {"id", "kind", "items", "body", "max_items"}:
+            if not {"id", "kind", "items", "body"} <= set(node) or set(node) - _LABEL_FIELDS - {"id", "kind", "items", "body", "max_items"}:
                 raise TaskError("FLOW_INVALID")
             limit = node.get("max_items", DEFAULT_FOREACH_ITEMS)
             if type(limit) is not int or not 1 <= limit <= MAX_ITERATIONS:
@@ -172,7 +183,7 @@ def validate_flow(flow: dict, steps: list[dict]) -> None:
             body_available = walk(node["body"], depth, (*loops, node["id"]), available)
             return body_available
         elif kind == "loop":
-            if not {"id", "kind", "mode", "condition", "body"} <= set(node) or set(node) - {"id", "kind", "mode", "condition", "body", "max_iterations", "state_initial", "state_update"}:
+            if not {"id", "kind", "mode", "condition", "body"} <= set(node) or set(node) - _LABEL_FIELDS - {"id", "kind", "mode", "condition", "body", "max_iterations", "state_initial", "state_update"}:
                 raise TaskError("FLOW_INVALID")
             if node["mode"] not in {"while", "until"}:
                 raise TaskError("FLOW_INVALID")

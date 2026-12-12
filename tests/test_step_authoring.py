@@ -1,6 +1,6 @@
 """Real application integration tests: spawn workers, SQLite and loopback HTTP."""
 from taskweave.core.validation import TaskError, pointer, validate, content_tree
-from taskweave.infrastructure.storage import uid
+from taskweave.infrastructure.sqlite_storage import uid
 from tests._core_fixture import CoreFixture
 
 class StepAuthoringTests(CoreFixture):
@@ -10,13 +10,13 @@ class StepAuthoringTests(CoreFixture):
         with self.assertRaises(TaskError):
             self.app.create_run(task)
         old = self.confirm(step)
-        new = self.app.repo.save_step(
+        new = self.app.repositories.steps.save_step(
             task, {**old, "step_description": "new goal"}, old["step_id"], old["content_hash"]
         )
         self.assertEqual(new["validation_state"], "DRAFT")
         with self.assertRaisesRegex(TaskError, "EDIT_CONFLICT"):
-            self.app.repo.save_step(task, old, old["step_id"], old["content_hash"])
-        attempt = self.app.repo.query("SELECT attempt_id FROM step_attempts", one=True)[
+            self.app.repositories.steps.save_step(task, old, old["step_id"], old["content_hash"])
+        attempt = self.app.storage.query("SELECT attempt_id FROM step_attempts", one=True)[
             "attempt_id"
         ]
         with self.assertRaises(TaskError):
@@ -34,7 +34,7 @@ class StepAuthoringTests(CoreFixture):
             },
         )
         with self.assertRaises(TaskError):
-            self.app.repo.reorder(task, [two["step_id"], one["step_id"]])
+            self.app.repositories.steps.reorder(task, [two["step_id"], one["step_id"]])
         self.assertEqual(pointer({"a/b": {"~x": [42]}}, "/a~1b/~0x/0"), 42)
         for schema, value in [
             ({"type": "integer"}, True),
@@ -51,12 +51,12 @@ class StepAuthoringTests(CoreFixture):
     def test_environment_change_invalidates_trial_evidence(self):
         task = self.task()
         step = self.step(task)
-        environment = self.app.repo.save_environment("test", {"url": "first"})[
+        environment = self.app.repositories.environments.save_environment("test", {"url": "first"})[
             "environment_id"
         ]
         trial = self.app.trial_step(step["step_id"], {}, uid(), environment)
         done = self.app.coordinator.wait(trial["run_id"])
-        self.app.repo.save_environment(
+        self.app.repositories.environments.save_environment(
             "test", {"url": "second"}, environment_id=environment
         )
         with self.assertRaisesRegex(TaskError, "ENVIRONMENT_CHANGED"):

@@ -186,40 +186,40 @@ class ArrayInputsTests(unittest.TestCase):
         self.assertEqual(control.value, '[unfinished')
         with self.assertRaises(TaskError): form.values()
 
-    def insurance_schema(self, *, enum=False):
+    def category_schema(self, *, enum=False):
         item = {'type': 'string', 'minLength': 1}
         if enum:
-            item['enum'] = ['类型A', '机动车', '责任']
+            item['enum'] = ['类型A', '类型B', '类型C']
         return {'properties': {'明细': {'type': 'array', 'items': {'type': 'object', 'properties': {
             '类别': {'type': 'array', 'items': item, 'minItems': 1, 'uniqueItems': True},
-            '责任限额': {'type': 'number', 'default': 1000},
+            '数值上限': {'type': 'number', 'default': 1000},
             '币种': {'type': 'string', 'default': 'CNY'},
             '数值比例': {'type': 'number', 'default': 0}}, 'required': ['类别'],
             'additionalProperties': True}}}}
 
-    def test_insurance_string_list_is_editable_with_optional_defaults_and_extensions(self):
-        schema = self.insurance_schema()
-        form = self.form({'明细': [{'类别': ['类型A', '机动车'], '业务扩展': {'keep': True}}]}, schema)
+    def test_category_string_list_is_editable_with_optional_defaults_and_extensions(self):
+        schema = self.category_schema()
+        form = self.form({'明细': [{'类别': ['类型A', '类型B'], '业务扩展': {'keep': True}}]}, schema)
         editor = form.controls['明细'][1]
         self.assertTrue(hasattr(editor, 'rows'), 'simple string-list fields must keep object row editing')
         classes = editor.rows[0]['controls']['类别']
-        self.assertEqual(classes.value, ['类型A', '机动车'])
+        self.assertEqual(classes.value, ['类型A', '类型B'])
         with self.client:
-            classes.add_entry('责任')
+            classes.add_entry('类型C')
             classes.remove_entry(1)
-        self.assertEqual(form.values(), {'明细': [{'类别': ['类型A', '责任'], '业务扩展': {'keep': True}}]})
+        self.assertEqual(form.values(), {'明细': [{'类别': ['类型A', '类型C'], '业务扩展': {'keep': True}}]})
         with self.client: editor.add_row()
         fields = editor.rows[1]['controls']
-        self.assertIn('可选', fields['责任限额'].label)
-        self.assertEqual(fields['责任限额'].value, '1000')
+        self.assertIn('可选', fields['数值上限'].label)
+        self.assertEqual(fields['数值上限'].value, '1000')
         self.assertEqual(fields['币种'].value, 'CNY')
         self.assertEqual(fields['数值比例'].value, '0')
         with self.client: fields['类别'].add_entry('类型A')
-        fields['责任限额'].set_value('')
+        fields['数值上限'].set_value('')
         self.assertEqual(form.values()['明细'][1], {'类别': ['类型A'], '币种': 'CNY', '数值比例': 0})
 
     def test_string_list_draft_restore_preserves_blank_entry_and_unknown_values(self):
-        schema = self.insurance_schema()
+        schema = self.category_schema()
         form = self.form({'明细': [{'类别': ['类型A'], '业务扩展': ['keep']}]}, schema)
         editor = form.controls['明细'][1]
         self.assertTrue(hasattr(editor, 'rows'))
@@ -233,7 +233,7 @@ class ArrayInputsTests(unittest.TestCase):
         self.assertEqual(restored.values(), {'明细': [{'类别': ['类型A'], '业务扩展': ['keep']}]})
 
     def test_enum_string_list_is_multiple_select_and_retains_invalid_draft_choice(self):
-        schema = self.insurance_schema(enum=True)
+        schema = self.category_schema(enum=True)
         form = self.form({'明细': [{'类别': ['类型A', 'unknown']}]}, schema)
         editor = form.controls['明细'][1]
         self.assertTrue(hasattr(editor, 'rows'))
@@ -242,11 +242,11 @@ class ArrayInputsTests(unittest.TestCase):
         self.assertTrue(classes.multiple)
         self.assertEqual(classes.value, ['类型A', 'unknown'])
         with self.assertRaises(TaskError): form.values()
-        classes.set_value(['类型A', '机动车'])
-        self.assertEqual(form.values(), {'明细': [{'类别': ['类型A', '机动车']}]})
+        classes.set_value(['类型A', '类型B'])
+        self.assertEqual(form.values(), {'明细': [{'类别': ['类型A', '类型B']}]})
 
     def test_malformed_string_list_item_and_unknown_extension_survive_sibling_edits(self):
-        schema = self.insurance_schema()
+        schema = self.category_schema()
         form = self.form({'明细': [{'类别': ['类型A', 7], '业务扩展': {'original': 1}}]}, schema)
         editor = form.controls['明细'][1]
         self.assertTrue(hasattr(editor, 'rows'))
@@ -258,7 +258,7 @@ class ArrayInputsTests(unittest.TestCase):
             restored.values()
 
     def test_nested_complex_array_fields_stay_in_json_editor(self):
-        schema = self.insurance_schema()
+        schema = self.category_schema()
         schema['properties']['明细']['items']['properties']['类别']['items'] = {'type': 'object'}
         form = self.form({'明细': []}, schema)
         self.assertFalse(hasattr(form.controls['明细'][1], 'rows'))

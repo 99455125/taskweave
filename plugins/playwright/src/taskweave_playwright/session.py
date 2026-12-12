@@ -1,12 +1,12 @@
 """Browser resource lifecycle and role-scoped page identity."""
 
 from uuid import uuid4
-from ._compat import runtime_factory
+from playwright.async_api import async_playwright
 from taskweave.plugins.sdk import PluginError
 
 class BrowserSession:
     async def open(self, ctx, role):
-        runtime = await runtime_factory().start()
+        runtime = await async_playwright().start()
         options = ctx.environment.get("browser", {})
         options = dict(options)
         parameters = {**ctx.environment, **getattr(ctx, 'task_parameters', {})}

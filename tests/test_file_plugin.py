@@ -49,15 +49,15 @@ class FilePluginTests(unittest.TestCase):
 
     def test_real_worker_returns_file_content_for_next_step_binding(self):
         from taskweave.application.service import Application
-        from taskweave.infrastructure.storage import uid
+        from taskweave.infrastructure.sqlite_storage import uid
         with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as root, Application(home) as app:
             Path(root, 'sample.sql').write_text('SELECT 7 AS sample;')
             app.configure_plugin('file', True)
-            task = app.repo.create_task('SQL 文件链路')['task_id']
-            app.repo.update_task(task, name="SQL 文件链路", input_schema={'type': 'object', 'properties': {'file_root': {'type': 'string', 'default': root}}})
-            first = app.repo.save_step(task, {'name': '读取 SQL', 'capabilities': ['file.read'],
+            task = app.repositories.tasks.create_task('SQL 文件链路')['task_id']
+            app.repositories.tasks.update_task(task, name="SQL 文件链路", input_schema={'type': 'object', 'properties': {'file_root': {'type': 'string', 'default': root}}})
+            first = app.repositories.steps.save_step(task, {'name': '读取 SQL', 'capabilities': ['file.read'],
                 'step_content': 'async def run(ctx, inputs):\n    result = await ctx.call("file.read", {"path":"sample.sql"})\n    return ctx.result(data=result)'})
-            second = app.repo.save_step(task, {'name': '接收 SQL',
+            second = app.repositories.steps.save_step(task, {'name': '接收 SQL',
                 'input_schema': {'type': 'object', 'properties': {'sql': {'type': 'string'}}, 'required': ['sql']},
                 'bindings': {'sql': {'ref': {'source': 'step', 'step_id': first['step_id'], 'output': 'data', 'pointer': '/content'}}},
                 'step_content': 'async def run(ctx, inputs):\n    return ctx.result(data={"received_sql": inputs["sql"]})'})
@@ -67,7 +67,7 @@ class FilePluginTests(unittest.TestCase):
             app.coordinator.start(run['run_id'], uid())
             finished = app.coordinator.wait(run['run_id'])
             self.assertEqual(finished['status'], 'SUCCEEDED', finished['attempts'])
-            self.assertEqual(app.repo.read_output(run['run_id'], second['step_id'])['received_sql'], 'SELECT 7 AS sample;')
+            self.assertEqual(app.repositories.results.read_output(run['run_id'], second['step_id'])['received_sql'], 'SELECT 7 AS sample;')
 
     def test_invalid_json_and_empty_csv_headers_fail_as_format_errors(self):
         from taskweave_file import FilePlugin

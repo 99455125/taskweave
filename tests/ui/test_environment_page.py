@@ -42,6 +42,8 @@ class EnvironmentPageTests(unittest.TestCase):
             with client:
                 page = EnvironmentPage(controller, button, repaint, AsyncMock(), on_deleted=deleted)
                 await page.render()
+                sidebar = next(el for el in client.elements.values() if 'tw-list-sidebar' in el.classes)
+                detail = next(el for el in client.elements.values() if 'tw-environment-detail' in el.classes)
                 await decide('取消')
                 controller.call.assert_awaited_once_with('environment.list')
                 controller.set_default_environment.assert_not_awaited()
@@ -51,7 +53,10 @@ class EnvironmentPageTests(unittest.TestCase):
                 controller.call.assert_awaited_with('environment.delete', environment_id='env-1')
                 controller.set_default_environment.assert_awaited_once_with(None)
                 deleted.assert_awaited_once_with('env-1')
-                repaint.assert_awaited_once()
+                repaint.assert_not_awaited()
+                self.assertFalse(sidebar.is_deleted)
+                self.assertFalse(detail.is_deleted)
+                self.assertFalse(any('tw-environment-list-item' in el.classes for el in sidebar.descendants()))
                 self.assertIsNone(page.selected_environment_id)
         try:
             asyncio.run(scenario())

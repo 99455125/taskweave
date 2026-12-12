@@ -6,6 +6,16 @@ from taskweave.infrastructure.privacy import redact
 from taskweave.infrastructure.sqlite_storage import SQLiteStorage, uid, now
 
 
+UNRESOLVED_ATTEMPT = """a.valid=1 AND
+    (a.status='UNKNOWN' OR (a.status='FAILED' AND a.effect_state IN ('UNKNOWN','SUCCEEDED')))"""
+
+SEQUENCE_CLEANUP_OWNERS = """
+    SELECT parent.sequence_run_id, child.value AS run_id
+    FROM sequence_runs parent, json_each(parent.cleanup_json) child
+    WHERE parent.status='DELETING'
+"""
+
+
 class RunRepository:
     def __init__(self, store: SQLiteStorage, tasks, steps, environments, results):
         self.store = store
@@ -75,8 +85,7 @@ class RunRepository:
 
     def has_unresolved_attempts(self, run_id):
         return bool(self.query(
-            "SELECT 1 FROM step_attempts WHERE run_id=? AND valid=1 AND "
-            "(status='UNKNOWN' OR (status='FAILED' AND effect_state IN ('UNKNOWN','SUCCEEDED')))",
+            f"SELECT 1 FROM step_attempts a WHERE a.run_id=? AND {UNRESOLVED_ATTEMPT} LIMIT 1",
             (run_id,),
         ))
 
@@ -93,6 +102,15 @@ class RunRepository:
             (run_id, step_id),
         )
         return rows[0] if rows else None
+
+    def latest_trial_attempt_status(self, step_id, content_hash):
+        rows = self.query(
+            "SELECT a.status FROM step_attempts a JOIN task_runs r USING(run_id) "
+            "WHERE a.step_id=? AND a.content_hash=? AND a.valid=1 AND r.mode='TRIAL' "
+            "ORDER BY a.started_at DESC, a.rowid DESC LIMIT 1",
+            (step_id, content_hash),
+        )
+        return rows[0]['status'] if rows else None
 
     def latest_attempt_for_instance(self, run_id, execution_path):
         rows = self.query(
@@ -186,28 +204,13 @@ class RunRepository:
     def run_has_succeeded_attempts(self, run_id, step_ids):
         return {step_id for step_id in step_ids if self.has_successful_attempt(run_id, step_id)}
 
-    def clear_task_run_records(self, task_id):
-        with self.transaction() as db:
-            db.execute(
-                "DELETE FROM runtime_lease WHERE run_id IN "
-                "(SELECT run_id FROM task_runs WHERE task_id=?)", (task_id,),
-            )
-            for table in ("result_refs", "step_attempts"):
-                db.execute(f"DELETE FROM {table} WHERE task_id=?", (task_id,))
-            for table in ("run_events", "command_receipts"):
-                db.execute(
-                    f"DELETE FROM {table} WHERE run_id IN "
-                    "(SELECT run_id FROM task_runs WHERE task_id=?)", (task_id,),
-                )
-            db.execute(
-                "UPDATE task_runs SET parent_run_id=NULL WHERE parent_run_id IN "
-                "(SELECT run_id FROM task_runs WHERE task_id=?)", (task_id,),
-            )
-            db.execute("DELETE FROM task_runs WHERE task_id=?", (task_id,))
-
     def delete_run_record(self, run_id):
-        self.store.execute("DELETE FROM runtime_lease WHERE run_id=?", (run_id,))
-        self.store.execute("DELETE FROM task_runs WHERE run_id=?", (run_id,))
+        self._remove_run_result_data(self.run(run_id))
+        with self.transaction() as db:
+            self._clear_run_history(db, run_id)
+            db.execute("DELETE FROM runtime_lease WHERE run_id=?", (run_id,))
+            db.execute("UPDATE task_runs SET parent_run_id=NULL WHERE parent_run_id=?", (run_id,))
+            db.execute("DELETE FROM task_runs WHERE run_id=?", (run_id,))
 
     def receipt(self, attempt):
         return self.results.receipt(attempt)
@@ -300,13 +303,13 @@ class RunRepository:
         )
 
     def private_run_request(self, run_id):
-        return json.loads(self.run(run_id)["request_json"])
+        return json.loads(self.query('SELECT request_json FROM task_runs WHERE run_id=?', (run_id,), True)['request_json'])
 
     def private_run_inputs(self, run_id):
         run = self.run(run_id)
         request = json.loads(run["request_json"])
         return {
-            "task": json.loads(run["inputs_json"]),
+            "task": {**request.get("initial_inputs", {}), **request.get("provided_task_inputs", {})},
             "steps": request.get("step_inputs", {}),
         }
 
@@ -315,6 +318,67 @@ class RunRepository:
 
     def execute(self, sql, args=()):
         return self.store.execute(sql, args)
+
+    def run_attention(self, ids=None):
+        """Read actionable headers for the navigation badge without loading any result content."""
+        args = () if ids is None else (dumps(list(ids)),)
+        run_filter = '' if ids is None else ' AND r.run_id IN (SELECT value FROM json_each(?))'
+        sequence_filter = '' if ids is None else ' AND s.sequence_run_id IN (SELECT value FROM json_each(?))'
+        return self.query("""
+            SELECT r.run_id AS id, r.task_id AS owner, r.mode, 'run' AS kind, t.name,
+                   COALESCE(json_extract(r.request_json,'$.waiting_input.step_id'),r.trial_step_id,
+                       (SELECT a.step_id FROM step_attempts a WHERE a.run_id=r.run_id
+                        AND a.valid=1 ORDER BY a.rowid DESC LIMIT 1)) AS step_id,
+                   CASE r.status WHEN 'PAUSED' THEN '等待输入' WHEN 'INTERRUPTED' THEN '待核对'
+                        ELSE '失败' END AS reason
+              FROM task_runs r JOIN tasks t USING(task_id)
+             WHERE (r.status IN ('FAILED','INTERRUPTED') OR (r.status='PAUSED'
+                    AND json_type(r.request_json,'$.waiting_input')='object'))
+               AND NOT EXISTS (SELECT 1 FROM sequence_instances i WHERE i.run_id=r.run_id)
+            """ + run_filter + """ UNION ALL
+            SELECT s.sequence_run_id, s.sequence_id, COALESCE(json_extract(s.snapshot_json,'$.mode'),'EXECUTION'),
+                   'sequence', json_extract(s.snapshot_json,'$.name'), NULL,
+                   CASE s.status WHEN 'WAITING_INPUT' THEN '等待输入' ELSE '待处理' END
+              FROM sequence_runs s WHERE s.status IN ('BLOCKED','WAITING_INPUT')
+            """ + sequence_filter, args + args)
+
+    def home_summary(self, active_ids):
+        """Read the three dashboard summaries from the same committed state."""
+        with self.store.read_snapshot() as db:
+            pending = [dict(row) for row in db.execute(f"""
+                WITH matching AS (
+                    SELECT a.attempt_id, COUNT(*) OVER () AS total
+                      FROM step_attempts a JOIN task_runs r USING(run_id)
+                     WHERE r.mode='EXECUTION' AND r.status IN ('FAILED','INTERRUPTED')
+                       AND {UNRESOLVED_ATTEMPT}
+                     ORDER BY a.started_at, a.attempt_id LIMIT 3
+                )
+                SELECT a.attempt_id, a.run_id, a.task_id, s.name AS step_name, a.error_summary,
+                       r.status, matching.total, i.sequence_run_id, i.execution_path AS sequence_execution_path, EXISTS(
+                           SELECT 1 FROM runtime_lease l WHERE l.run_id=a.run_id) AS can_end
+                  FROM matching JOIN step_attempts a USING(attempt_id)
+                  JOIN task_runs r USING(run_id) JOIN steps s ON s.step_id=a.step_id
+                  LEFT JOIN sequence_instances i ON i.run_id=a.run_id
+                 ORDER BY a.started_at, a.attempt_id
+            """)]
+            recent = [dict(row) for row in db.execute(f"""
+                WITH recent AS MATERIALIZED (
+                    SELECT r.run_id, r.task_id, r.started_at, r.finished_at, r.status, r.rowid AS insertion_order
+                      FROM task_runs r WHERE r.mode='EXECUTION'
+                       AND r.status IN ('FAILED','INTERRUPTED','SUCCEEDED','CANCELLED')
+                       AND r.run_id NOT IN (SELECT value FROM json_each(?))
+                       AND (r.status NOT IN ('FAILED','INTERRUPTED') OR NOT EXISTS (
+                           SELECT 1 FROM step_attempts a WHERE a.run_id=r.run_id AND {UNRESOLVED_ATTEMPT}))
+                     ORDER BY r.started_at DESC, r.rowid DESC LIMIT 5
+                )
+                SELECT run_id,task_id,started_at,finished_at,status,
+                       (SELECT COUNT(*) FROM result_refs f WHERE f.run_id=recent.run_id) AS result_count
+                  FROM recent ORDER BY started_at DESC, insertion_order DESC
+            """, (dumps(list(active_ids)),))]
+            today = db.execute("""SELECT COUNT(*) FROM task_runs WHERE mode='EXECUTION'
+                AND date(started_at,'localtime')=date('now','localtime')""").fetchone()[0]
+        return {'today_count': today, 'pending_count': pending[0]['total'] if pending else 0,
+                'pending': pending, 'recent': recent}
 
     def normalize_step_inputs(self, task_id, step_inputs):
         steps = self.steps(task_id)
@@ -327,15 +391,15 @@ class RunRepository:
                 raise TaskError('INPUT_INVALID', '不能覆盖已绑定的输入')
             if set(values) - set(supplied_step['input_schema'].get('properties', {})):
                 raise TaskError('INPUT_INVALID', '未知步骤输入')
-            partial_schema = {**supplied_step['input_schema'], 'required': []}
             pending = supplied_step['input_schema'].get('required', [])
             for key in list(values):
                 if key in pending and (values[key] is None or values[key] == ''):
                     values.pop(key)
-            validate(values, partial_schema)
+            validate(values, supplied_step["input_schema"], partial_object=True)
         return step_inputs
 
-    def create_run(self, task_id, inputs, versions, environment_id=None, trial_step_id=None, flow_trial=False, defer_inputs=False, step_inputs=None, *, trial=False):
+    def create_run(self, task_id, inputs, versions, environment_id=None, trial_step_id=None, flow_trial=False,
+                   defer_inputs=False, step_inputs=None, *, trial=False, initial_start_step_id=None, single_step=False):
         flow_trial = flow_trial or trial
         original_inputs = dict(inputs)
         task = self.task(task_id)
@@ -365,45 +429,160 @@ class RunRepository:
             task_schema = json.loads(task['input_schema_json'])
             validate(inputs, {**task_schema, 'required': []} if defer_inputs else task_schema)
         else:
-            if not self.tasks.flow_is_confirmed(task_id):
-                raise TaskError('FLOW_NOT_CONFIRMED', '请先确认当前任务流程')
             task_schema = json.loads(task['input_schema_json'])
             validate({key: value for key, value in inputs.items() if key not in task_schema.get('required', []) or (value is not None and value != '')} if defer_inputs else inputs, {**task_schema, 'required': []} if defer_inputs else task_schema)
             for step in steps:
                 if step['validation_state'] != 'VALIDATED':
                     raise TaskError('STEP_NOT_VALIDATED', step['step_id'])
         step_inputs = self.normalize_step_inputs(task_id, step_inputs)
+        flow = self.tasks.flow(task_id)
         run_id = uid()
-        self.execute('INSERT INTO task_runs(run_id,task_id,environment_id,mode,status,definition_hash,plugin_versions_json,input_summary_json,inputs_json,trial_step_id,request_json) VALUES(?,?,?,?,?,?,?,?,?,?,?)', (run_id, task_id, environment_id, 'TRIAL' if trial_step_id or trial else 'EXECUTION', 'READY', self.definition_hash(task_id), dumps(versions), dumps(redact(inputs)), dumps(inputs), trial_step_id, dumps({'environment_hash': fingerprint(self.environment(environment_id)), 'flow_trial': flow_trial, 'full_flow_trial': trial, 'step_inputs': step_inputs or {}, 'initial_step_inputs': step_inputs or {}, 'initial_inputs': original_inputs})))
-        self.execute('UPDATE task_runs SET definition_json=? WHERE run_id=?', (dumps({'task': task, 'steps': steps, 'flow': self.tasks.flow(task_id)}), run_id))
+        mode = 'TRIAL' if trial_step_id or trial else 'EXECUTION'
+        if not isinstance(single_step, bool) or (single_step and mode != 'EXECUTION'):
+            raise TaskError('MODE_INVALID')
+        request = {
+            'environment_hash': fingerprint(self.environment(environment_id)),
+            'flow_trial': flow_trial, 'full_flow_trial': trial,
+            'step_inputs': step_inputs or {}, 'initial_step_inputs': step_inputs or {},
+            'initial_inputs': original_inputs,
+        }
+        if single_step:
+            request['single_step'] = True
+        if initial_start_step_id is not None:
+            from taskweave.core.task_flow import is_linear_flow
+            if mode != 'EXECUTION' or not is_linear_flow(flow):
+                raise TaskError('FLOW_INSTANCE_REQUIRED')
+            if not isinstance(initial_start_step_id, str) or initial_start_step_id not in {step['step_id'] for step in steps}:
+                raise TaskError('TARGET_INVALID')
+            request['initial_start_step_id'] = initial_start_step_id
+        definition = {'task': task, 'steps': steps, 'flow': flow}
+        self.execute("""
+            INSERT INTO task_runs(
+                run_id,task_id,environment_id,mode,status,definition_hash,plugin_versions_json,
+                input_summary_json,inputs_json,trial_step_id,request_json,definition_json
+            ) VALUES(?,?,?,?,'READY',?,?,?,?,?,?,?)
+        """, (run_id, task_id, environment_id, mode, self.definition_hash(task_id), dumps(versions),
+              dumps(redact(inputs)), dumps(inputs), trial_step_id, dumps(request), dumps(definition)))
         return self.run(run_id)
+
+    def execution_summaries(self, task_id=None, run_ids=None, mode="EXECUTION", page=None):
+        """List card fields only. A push with explicit IDs uses the primary key."""
+        from taskweave.core.task_flow import is_linear_flow
+        clauses = ["r.mode=?"]
+        args = [mode]
+        if task_id is not None:
+            clauses.append("r.task_id=?")
+            args.append(task_id)
+        if run_ids is not None:
+            clauses.append("r.run_id IN (SELECT value FROM json_each(?))")
+            args.append(dumps(run_ids))
+        order = ' ORDER BY r.started_at'
+        if page is not None:
+            from taskweave.infrastructure.repositories.execution_page import page_sql
+            clauses.extend(['s.run_id IS NULL', 'cleanup.run_id IS NULL'])
+            order = page_sql(page, clauses, args, uid='r.run_id', stamp='r.started_at',
+                             owner='r.task_id', name='t.name')
+        rows = self.query(f"""
+            WITH cleanup AS MATERIALIZED ({SEQUENCE_CLEANUP_OWNERS}), candidates AS MATERIALIZED (
+                SELECT r.run_id, t.name AS task_name,
+                       COALESCE(s.sequence_run_id,cleanup.sequence_run_id) AS sequence_run_id
+                FROM task_runs r JOIN tasks t ON t.task_id=r.task_id
+                LEFT JOIN sequence_instances s ON s.run_id=r.run_id
+                LEFT JOIN cleanup ON cleanup.run_id=r.run_id
+                WHERE """ + " AND ".join(clauses) + order + """)
+            SELECT r.run_id, r.task_id, r.mode, r.trial_step_id, r.status, r.started_at, r.environment_id,
+                   page.task_name, env.name AS environment_name, page.sequence_run_id,
+                   json_extract(r.request_json,'$.deleted_environment_name') AS deleted_environment_name,
+                   COALESCE(json_array_length(r.definition_json,'$.steps'),0) AS step_count,
+                   json_extract(r.definition_json,'$.flow') AS flow,
+                   (SELECT count(*) FROM step_attempts a WHERE a.run_id=r.run_id
+                     AND a.valid=1 AND a.status='SUCCEEDED') AS completed_count
+              FROM candidates page JOIN task_runs r ON r.run_id=page.run_id
+              LEFT JOIN environments env ON env.environment_id=r.environment_id"""
+              + (" ORDER BY coalesce(r.started_at,'') DESC,r.run_id DESC" if page else " ORDER BY r.started_at"), args)
+        for row in rows:
+            flow = row.pop('flow')
+            row['controlled'] = bool(flow and not is_linear_flow(json.loads(flow)))
+        return rows
+
+    def execution_snapshot(self, run_id):
+        return self.query("""SELECT run_id, definition_json, definition_hash, plugin_versions_json,
+                     environment_id, json_object('environment_hash',
+                         json_extract(request_json,'$.environment_hash')) AS request_json
+                FROM task_runs WHERE run_id=?""", (run_id,), True)
+
+    def execution_results(self, run_id, attempt_id=None):
+        sql = "SELECT * FROM result_refs WHERE run_id=?"
+        return self.query(sql + (" AND attempt_id=?" if attempt_id else ""),
+                          (run_id, attempt_id) if attempt_id else (run_id,))
+
+    def execution_progress(self, run_id):
+        # Send the frozen graph and step labels to the canvas; source code and
+        # input/output schemas belong to the explicit snapshot/prefill actions.
+        run = self.query("""
+            SELECT r.run_id, r.task_id, r.mode, r.trial_step_id, r.status, r.environment_id,
+                   r.started_at, r.finished_at, r.wait_until, r.waiting_step_id,
+                   r.flow_cursor_json, r.input_summary_json, r.definition_hash,
+                   coalesce(json_extract(r.request_json,'$.single_step'), 0) AS single_step,
+                   json_object('flow_trial',json_extract(r.request_json,'$.flow_trial'),
+                       'full_flow_trial',json_extract(r.request_json,'$.full_flow_trial'),
+                       'last_command',json_object('from',json_extract(r.request_json,'$.last_command.from')),
+                       'initial_start_step_id',json_extract(r.request_json,'$.initial_start_step_id'),
+                       'environment_hash',json_extract(r.request_json,'$.environment_hash'),
+                       'deleted_environment_name',json_extract(r.request_json,'$.deleted_environment_name')) AS request_json,
+                   CASE WHEN json_type(r.request_json,'$.waiting_input')='object' THEN
+                       json_object('id',json_extract(r.request_json,'$.waiting_input.id'),
+                           'scope',json_extract(r.request_json,'$.waiting_input.scope'),
+                           'step_id',json_extract(r.request_json,'$.waiting_input.step_id'))
+                   END AS waiting_input_header,
+                   CASE WHEN r.definition_json IS NOT NULL THEN
+                     json_object('task', json_object('name',json_extract(r.definition_json,'$.task.name')),
+                         'flow', json_extract(r.definition_json,'$.flow'),
+                         'steps', (SELECT json_group_array(json_object(
+                             'task_id',r.task_id,'step_id',json_extract(step.value,'$.step_id'),
+                             'name',json_extract(step.value,'$.name'),
+                             'delay_after_previous_seconds',coalesce(json_extract(step.value,'$.delay_after_previous_seconds'),0)))
+                             FROM json_each(r.definition_json,'$.steps') step))
+                   END AS definition_json
+              FROM task_runs r WHERE r.run_id=?""", (run_id,), True)
+        run['single_step'] = bool(run['single_step'])
+        if run['waiting_input_header'] is not None:
+            run['waiting_input_header'] = json.loads(run['waiting_input_header'])
+        run['has_snapshot'] = run['definition_json'] is not None
+        if not run['has_snapshot']:
+            run['definition_json'] = dumps({'steps': self.query(
+                'SELECT task_id,step_id,name,delay_after_previous_seconds FROM steps WHERE task_id=? ORDER BY position',
+                (run['task_id'],))})
+        self._add_run_history(run, run_id, summary=True)
+        return run
 
     def run_details(self, run_id):
         run = self.run(run_id)
         run.pop('inputs_json')
+        self._add_run_history(run, run_id)
+        return run
+
+    def _add_run_history(self, run, run_id, *, summary=False):
         run['attempts'] = self.query('SELECT * FROM step_attempts WHERE run_id=? ORDER BY started_at,attempt_no', (run_id,))
-        run['results'] = self.query('SELECT * FROM result_refs WHERE run_id=?', (run_id,))
+        run['results'] = (self.query('SELECT attempt_id,kind,state,media_type,count(*) AS total '
+            'FROM result_refs WHERE run_id=? GROUP BY attempt_id,kind,state,media_type', (run_id,))
+            if summary else self.execution_results(run_id))
         run['flow_instances'] = [dict(row) for row in self.query(
             'SELECT * FROM flow_instances WHERE run_id=? ORDER BY instance_no', (run_id,))]
-        return run
 
     def list_runs(self, task_id=None):
         # Additive read-model markers: old clients keep their fields; desktop can
         # discover changes without reading every frozen definition and output.
-        rows = self.query('SELECT r.run_id,r.task_id,r.mode,r.trial_step_id,r.status,r.started_at,r.finished_at,'
-            's.sequence_run_id,s.execution_path AS sequence_execution_path,COALESCE(e.revision,0) AS event_revision,COALESCE(f.total,0) AS result_count '
+        return self.query(f'WITH cleanup AS MATERIALIZED ({SEQUENCE_CLEANUP_OWNERS}) '
+            'SELECT r.run_id,r.task_id,r.mode,r.trial_step_id,r.status,r.started_at,r.finished_at,'
+            'COALESCE(s.sequence_run_id,cleanup.sequence_run_id) AS sequence_run_id,'
+            's.execution_path AS sequence_execution_path,COALESCE(e.revision,0) AS event_revision,COALESCE(f.total,0) AS result_count '
             'FROM task_runs r '
             'LEFT JOIN sequence_instances s ON s.run_id=r.run_id '
+            'LEFT JOIN cleanup ON cleanup.run_id=r.run_id '
             'LEFT JOIN (SELECT run_id,MAX(rowid) AS revision FROM run_events GROUP BY run_id) e USING(run_id) '
             'LEFT JOIN (SELECT run_id,COUNT(*) AS total FROM result_refs GROUP BY run_id) f USING(run_id)'
             + (' WHERE r.task_id=?' if task_id else '') + ' ORDER BY r.started_at', (task_id,) if task_id else ())
-        cleanup_owners = {child: run['sequence_run_id'] for run in self.query(
-            "SELECT sequence_run_id,cleanup_json FROM sequence_runs WHERE status='DELETING'")
-            for child in json.loads(run['cleanup_json'] or '[]')}
-        for row in rows:
-            if not row['sequence_run_id']:
-                row['sequence_run_id'] = cleanup_owners.get(row['run_id'])
-        return rows
 
     def event_page(self, run_id, after=0, limit=100):
         """Additive cursor API; existing full-history events() stays unchanged."""
@@ -443,7 +622,19 @@ class RunRepository:
             raise TaskError('COMMAND_CONFLICT')
         return json.loads(row['response_json'])
 
+    def restore_prefill_inputs(self, run_id):
+        run = self.run(run_id)
+        request = json.loads(run['request_json'])
+        schema = json.loads(self.task(run['task_id'])['input_schema_json'])
+        environment, _ = self.environment(run['environment_id'])
+        effective = {**{k: v for k, v in environment.items() if k in schema.get('properties', {})},
+                     **{k: v['default'] for k, v in schema.get('properties', {}).items() if 'default' in v},
+                     **request.get('initial_inputs', {})}
+        self.execute('UPDATE task_runs SET inputs_json=?,input_summary_json=? WHERE run_id=?',
+                     (dumps(effective), dumps(redact(effective)), run_id))
+
     def reset_run_results(self, run_id, from_step_id=None):
+        self.restore_prefill_inputs(run_id)
         if from_step_id is not None:
             run = self.run(run_id)
             steps = json.loads(run['definition_json'])['steps'] if run['definition_json'] else self.steps(run['task_id'])
@@ -472,19 +663,37 @@ class RunRepository:
                     db.execute('DELETE FROM step_attempts WHERE attempt_id=?', (aid,))
             request = json.loads(run['request_json'])
             request.pop('waiting_input', None)
-            request['step_inputs'] = {sid: values for sid, values in request.get('step_inputs', {}).items() if sid not in suffix}
+            request['step_inputs'] = {**{sid: values for sid, values in request.get('step_inputs', {}).items() if sid not in suffix},
+                                      **{sid: values for sid, values in request.get('initial_step_inputs', {}).items() if sid in suffix}}
+            request.pop('instance_inputs', None)
+            request.pop('provided_task_inputs', None)
             self.execute("UPDATE task_runs SET status='READY',finished_at=NULL,waiting_step_id=NULL,wait_until=NULL,request_json=? WHERE run_id=?", (dumps(request), run_id))
             return
+        run = self.run(run_id)
+        self._remove_run_result_data(run)
+        with self.transaction() as db:
+            self._clear_run_history(db, run_id)
+            request = json.loads(run['request_json'])
+            request.pop('waiting_input', None)
+            request['step_inputs'] = request.get('initial_step_inputs', {})
+            request.pop('instance_inputs', None)
+            request.pop('provided_task_inputs', None)
+            request.pop('flow_checkpoints', None)
+            db.execute("UPDATE task_runs SET status='READY',started_at=NULL,finished_at=NULL,waiting_step_id=NULL,wait_until=NULL,flow_cursor_json=NULL,request_json=? WHERE run_id=?", (dumps(request), run_id))
+
+    def _remove_run_result_data(self, run):
         from taskweave.infrastructure.sqlite_storage import connect
         import shutil
-        run = self.run(run_id)
+        run_id = run['run_id']
         attempts = self.query('SELECT attempt_id FROM step_attempts WHERE run_id=?', (run_id,))
         for ref in self.query('SELECT result_id FROM result_refs WHERE run_id=?', (run_id,)):
             self.delete_result(ref['result_id'])
         path = self.task_path(run['task_id'])
-        shutil.rmtree(path.parent / 'artifacts' / run_id, ignore_errors=True)
-        for attempt in attempts:
-            shutil.rmtree(path.parent / 'staging' / attempt['attempt_id'], ignore_errors=True)
+        directories = [path.parent / 'artifacts' / run_id]
+        directories.extend(path.parent / 'staging' / attempt['attempt_id'] for attempt in attempts)
+        for directory in directories:
+            if directory.exists():
+                shutil.rmtree(directory)
         if path.exists():
             with connect(path) as db:
                 db.execute('DELETE FROM step_outputs WHERE run_id=?', (run_id,))
@@ -494,14 +703,10 @@ class RunRepository:
                     if not re.fullmatch('p_[a-z0-9_]+', row['table_name']):
                         raise TaskError('TABLE_SCHEMA_INVALID')
                     db.execute('DELETE FROM "' + row['table_name'] + '" WHERE run_id=?', (run_id,))
-        with self.transaction() as db:
-            for table in ('result_refs', 'step_attempts', 'run_events', 'command_receipts'):
-                db.execute(f'DELETE FROM {table} WHERE run_id=?', (run_id,))
-            db.execute('DELETE FROM flow_instances WHERE run_id=?', (run_id,))
-            request = json.loads(run['request_json'])
-            request.pop('waiting_input', None)
-            request.pop('step_inputs', None)
-            db.execute("UPDATE task_runs SET status='READY',started_at=NULL,finished_at=NULL,waiting_step_id=NULL,wait_until=NULL,flow_cursor_json=NULL,request_json=? WHERE run_id=?", (dumps(request), run_id))
+    @staticmethod
+    def _clear_run_history(db, run_id):
+        for table in ('result_refs', 'step_attempts', 'run_events', 'command_receipts', 'flow_instances'):
+            db.execute(f'DELETE FROM {table} WHERE run_id=?', (run_id,))
 
     def finish_pending_deletions(self):
         for task in self.query("SELECT task_id FROM tasks WHERE lifecycle='DELETING'"):
@@ -521,7 +726,7 @@ class RunRepository:
         return self.store.query("SELECT l.* FROM runtime_lease l JOIN task_runs r USING(run_id) WHERE r.mode='TRIAL' AND r.task_id=?", (task_id,))
 
     def has_unsafe_attempts(self, run_id):
-        return bool(self.store.query("SELECT 1 FROM step_attempts WHERE run_id=? AND valid=1 AND (status='UNKNOWN' OR (status='FAILED' AND effect_state IN ('UNKNOWN','SUCCEEDED')))", (run_id,)))
+        return self.has_unresolved_attempts(run_id)
 
     def release_lease(self, run_id):
         return self.store.execute("DELETE FROM runtime_lease WHERE run_id=?", (run_id,))
@@ -532,8 +737,14 @@ class RunRepository:
     def has_runtime_lease(self):
         return bool(self.store.query("SELECT 1 FROM runtime_lease LIMIT 1"))
 
-    def runs_for_task(self, task_id):
-        return self.store.query("SELECT run_id,status FROM task_runs WHERE task_id=?", (task_id,))
+    def independent_runs_for_task(self, task_id):
+        return self.store.query(f"""
+            WITH cleanup AS MATERIALIZED ({SEQUENCE_CLEANUP_OWNERS})
+            SELECT r.run_id,r.status FROM task_runs r
+            WHERE r.task_id=?
+              AND NOT EXISTS (SELECT 1 FROM sequence_instances s WHERE s.run_id=r.run_id)
+              AND NOT EXISTS (SELECT 1 FROM cleanup WHERE cleanup.run_id=r.run_id)
+        """, (task_id,))
 
     def event(self, run_id, kind, payload, attempt_id=None, event_id=None):
         self.execute('INSERT OR IGNORE INTO run_events VALUES(?,?,?,?,?,?)', (event_id or uid(), run_id, attempt_id, kind, dumps(redact(payload)), now()))

@@ -17,20 +17,43 @@ def input_draft(values=None, environment_id=None):
     from taskweave.presentation.debug import TrialInputDraft
     draft = TrialInputDraft()
     draft.task.configure({'properties': {key: {'type': 'integer' if isinstance(value, int) else 'string'} for key, value in (values or {}).items()}}, values or {})
+    draft.task.apply(values or {})
     draft.step.configure({'properties': {}}, {})
     draft.set_environment(environment_id)
     return draft
 
 
 class StepDebugSessionTests(unittest.TestCase):
+    def test_adopted_debug_uses_the_saved_candidate_once(self):
+        async def scenario():
+            identity = ('task', 'step', 1, 1)
+            saved = {'step_id': 'step', 'step_content': 'adopted', 'content_hash': 'h'}
+            wb = Workbench.__new__(Workbench)
+            wb.step_ai_editor = SimpleNamespace(identity=lambda: identity)
+            wb.edit_controls = {'code': SimpleNamespace(value='adopted')}
+            wb.step_editor = SimpleNamespace(view={'open_debug': AsyncMock()}, flush_text_draft=AsyncMock())
+            session = StepDebugSession.__new__(StepDebugSession)
+            session.identity = lambda: identity
+            session.trial_start_status = lambda: None
+            session.save_editor = AsyncMock(side_effect=AssertionError('candidate already saved'))
+            session.reset_feedback = MagicMock()
+            session.debug_state = input_draft().state
+            session.trials = {}
+            session.interaction = SimpleNamespace(launch=AsyncMock(return_value={}), accept_run=lambda *_: False)
+            wb.step_debug_session = session
+            await wb._start_adopted_debug(saved, identity)
+            self.assertIs(session.interaction.launch.await_args.args[0], saved)
+            session.save_editor.assert_not_awaited()
+        asyncio.run(scenario())
+
     def test_real_local_debug_entry_and_trial_submission(self):
         with tempfile.TemporaryDirectory() as home, Application(
             home, registry_factory="tests.test_context_targets_runtime:build_registry"
         ) as app:
-            task_id = app.repo.create_task("本地调试入口")['task_id']
-            step = app.repo.save_step(task_id, {
+            task_id = app.repositories.tasks.create_task("本地调试入口")['task_id']
+            step = app.repositories.steps.save_step(task_id, {
                 "name": "本地步骤", "step_content": "async def run(ctx, inputs):\n    return ctx.result(data=inputs)\n",
-                "capabilities": ["demo.echo"],
+                "capabilities": ["fixture.echo"],
             })
             controller = DesktopController(app)
             identity = (task_id, step['step_id'], 0, 1)
@@ -87,41 +110,70 @@ class StepDebugSessionTests(unittest.TestCase):
             self.assertEqual(state.removed_feedback, set())
             self.assertNotIn("step", state.supplements)
 
-            await session.settle_trial_start("run-1", timeout=0.02)
+            await session.settle_trial_start("run-1")
             self.assertIsNone(state.trial_signature)
             self.assertEqual(status.text, "")
-            self.assertEqual(controller.call.await_args_list[0].args[0], "run.get")
-            controller.run_request.assert_awaited_once_with("run-1")
+            controller.call.assert_not_awaited()
+            controller.run_request.assert_not_awaited()
             self.assertEqual(session.refresh_trial.await_count, 2)
         asyncio.run(scenario())
 
-    def test_session_settlement_ignores_stale_run_and_editor(self):
+    def test_session_initial_sync_requires_bound_run_and_ignores_replacement(self):
         async def scenario():
             entered, release = asyncio.Event(), asyncio.Event()
             identity = ["task", "step-a", 2, 3]
-            status = SimpleNamespace(is_deleted=False, text="waiting")
-            state = DebugState(trial_signature="old")
-            async def get_run(*_args, **_kwargs):
+            status = SimpleNamespace(is_deleted=False, text="new step")
+            async def refresh():
                 entered.set()
                 await release.wait()
-                return {"status":"RUNNING", "attempts":[]}
-            controller = SimpleNamespace(call=get_run, run_request=AsyncMock(return_value={"waiting_input":None}))
+            controller = SimpleNamespace(call=AsyncMock(), run_request=AsyncMock())
+            trials = {"step-a": "old"}
+            state = DebugState(scene={})
             session = StepDebugSession(
                 controller=controller, identity=lambda: tuple(identity), task_id=lambda: "task",
                 save_editor=AsyncMock(), trial_form=lambda: None, trial_environment=lambda: None,
-                environment_select=AsyncMock(), trial_variables=AsyncMock(), trials={"step-a":"run-a"}, button=AsyncMock(),
-                confirm_end=AsyncMock(), resume_inputs=AsyncMock(), refresh_trial=AsyncMock(), refresh_trial_inputs=AsyncMock(),
-                update_environment=AsyncMock(), reset_feedback=AsyncMock(),
-                trial_start_status=lambda: status, debug_state=state,
-            )
-            pending = asyncio.create_task(session.settle_trial_start("run-a", timeout=0.02))
+                environment_select=AsyncMock(), trial_variables=AsyncMock(), trials=trials, button=AsyncMock(),
+                confirm_end=AsyncMock(), resume_inputs=AsyncMock(), refresh_trial=AsyncMock(side_effect=refresh),
+                refresh_trial_inputs=AsyncMock(), update_environment=AsyncMock(), reset_feedback=AsyncMock(),
+                trial_start_status=lambda: status, debug_state=state)
+            await session.settle_trial_start("run-a")
+            session.refresh_trial.assert_not_awaited()
+            trials["step-a"] = "run-a"
+            pending = asyncio.create_task(session.settle_trial_start("run-a"))
             await entered.wait()
             identity[:] = ["task", "step-b", 3, 4]
+            status.text = "new step"
             release.set()
             await pending
+            session.refresh_trial.assert_awaited_once()
+            controller.call.assert_not_awaited()
             controller.run_request.assert_not_awaited()
-            session.refresh_trial.assert_not_awaited()
-            self.assertEqual(state.trial_signature, "old")
+            self.assertEqual(status.text, "new step")
+        asyncio.run(scenario())
+
+    def test_started_scene_binds_on_progress_after_worker_is_ready(self):
+        async def scenario():
+            identity, trials = ('task', 'step'), {'step': 'new-run'}
+            state = DebugState(scene={})
+            controller = SimpleNamespace(call=AsyncMock(side_effect=[[], [{'run_id': 'new-run', 'session_id': 'worker'}]]))
+            progress = {'run_id': 'new-run', 'status': 'RUNNING', 'attempts': []}
+            session = StepDebugSession(controller=controller, identity=lambda: identity, task_id=lambda:'task',
+                save_editor=AsyncMock(), trial_form=lambda:None, trial_environment=lambda:None,
+                environment_select=AsyncMock(), trial_variables=AsyncMock(), trials=trials, button=AsyncMock(),
+                confirm_end=AsyncMock(), resume_inputs=AsyncMock(), refresh_trial=AsyncMock(),
+                refresh_trial_inputs=AsyncMock(), update_environment=AsyncMock(), reset_feedback=AsyncMock(),
+                trial_start_status=lambda:None, debug_state=state)
+            await session.settle_trial_start('new-run')
+            await session.remember_scene(progress)
+            controller.call.assert_not_awaited()
+            progress['attempts'] = [{'status': 'RUNNING'}]
+            await session.remember_scene(progress)
+            self.assertEqual(state.scene, {})
+            progress['status'] = 'SUCCEEDED'
+            await session.remember_scene(progress)
+            self.assertEqual(state.scene, {'run_id': 'new-run', 'session_id': 'worker'})
+            await session.remember_scene(progress)
+            self.assertEqual(controller.call.await_count, 2)
         asyncio.run(scenario())
 
     def test_workbench_sync_environment_callback_keeps_started_repeat_tracked(self):
@@ -183,6 +235,8 @@ class StepDebugSessionTests(unittest.TestCase):
             workbench.step_debug_panel.trial_area.__enter__ = MagicMock(return_value=workbench.step_debug_panel.trial_area)
             workbench.step_debug_panel.trial_area.__exit__ = MagicMock(return_value=False)
             workbench.step_debug_panel.logs_area = MagicMock(is_deleted=False)
+            workbench.tasks_page.workspace_tab = "steps"
+            workbench._debug_visible = True
             workbench.step_debug_panel.pending_inputs = AsyncMock()
             self.assertIs(workbench.step_debug_panel.trials, workbench.trials)
             with patch("taskweave.desktop.components.step_debug.ui", MagicMock()), \
@@ -218,8 +272,14 @@ class StepDebugSessionTests(unittest.TestCase):
                 self.assertEqual(list(panel.history_control.options), ['latest', 'older'])
                 self.assertEqual(panel.history_control.value, 'latest')
                 await panel.refresh_history_options(identity, run)
-                controller.call.assert_awaited_once_with('run.list', task_id='task')
+                await panel.refresh_history_options(identity, {**run, 'status': 'RUNNING'})
+                self.assertIn('执行中', panel.history_control.options['latest'])
+                controller.call.assert_awaited_once_with('run.list', task_id='task', summaries=True, mode='TRIAL')
+                controller.call.return_value = run
                 panel.render_execution_baseline(run, 'step')
+                expansion = next(e for e in client.elements.values() if isinstance(e, ui.expansion))
+                self.assertFalse(any(isinstance(e, ui.code) for e in client.elements.values()))
+                await expansion._change_handlers[-1](SimpleNamespace(value=True))
                 self.assertTrue(any(isinstance(e, ui.code) and e.content == 'frozen source' for e in client.elements.values()))
                 self.assertEqual(code.value, 'unsaved draft')
         try:
@@ -242,7 +302,7 @@ class StepDebugSessionTests(unittest.TestCase):
             self.assertEqual(code.value, 'unsaved draft')
             self.assertIsNone(state.feedback)
             self.assertEqual(state.removed_feedback, set())
-            controller.call.assert_awaited_once_with('run.get', run_id='older')
+            controller.call.assert_awaited_once_with('run.get', run_id='older', projection='progress')
             panel.refresh_trial.assert_awaited_once()
             controller.call.return_value = {'task_id': 'other', 'trial_step_id': 'step', 'run_id': 'foreign'}
             from taskweave.core.validation import TaskError
@@ -255,7 +315,7 @@ class StepDebugSessionTests(unittest.TestCase):
         async def scenario():
             release, entered = asyncio.Event(), asyncio.Event()
             trials = {'step': 'current'}
-            async def lookup(operation, run_id):
+            async def lookup(operation, run_id, **params):
                 entered.set()
                 await release.wait()
                 return {'task_id': 'task', 'trial_step_id': 'step', 'run_id': run_id}
@@ -276,7 +336,7 @@ class StepDebugSessionTests(unittest.TestCase):
         async def scenario():
             release, entered = asyncio.Event(), asyncio.Event()
             trials = {'step': 'latest'}
-            async def lookup(operation, run_id):
+            async def lookup(operation, run_id, **params):
                 if run_id == 'slow':
                     entered.set()
                     await release.wait()
@@ -311,7 +371,7 @@ class StepDebugSessionTests(unittest.TestCase):
                 panel.render_repair_evidence(identity, 'run')
                 self.assertTrue(panel.repair_button.enabled)
                 feedback = {'attempt_id': 'attempt', 'executed_step_content': 'old code',
-                            'failed_action': {'id': 'demo.echo'}, 'failure_snapshots': [{'path': 'local.png'}]}
+                            'failed_action': {'id': 'fixture.echo'}, 'failure_snapshots': [{'path': 'local.png'}]}
                 panel.render_repair_evidence(identity, 'run', feedback)
                 self.assertTrue(panel.repair_button.enabled)
                 checkbox = next(e for e in panel.repair_evidence_area.descendants()
@@ -334,42 +394,51 @@ class StepDebugSessionTests(unittest.TestCase):
         finally:
             client.delete()
 
-    def test_poll_stops_after_terminal_run_and_explicit_refresh_still_works(self):
+    def test_changed_selected_run_refreshes_only_visible_debug_or_followed_logs(self):
         async def scenario():
-            run = dict(run_id="run", status="SUCCEEDED", attempts=[], results=[])
-            controller = SimpleNamespace(call=AsyncMock(side_effect=lambda op, **kw: run if op == "run.get" else []))
-            panel = StepDebugPanel(MagicMock(), controller, lambda:("task", "step"), lambda _:"run", lambda:None,
-                                  page=lambda:"editor", edit_controls=lambda:True, state=DebugState(), pending_inputs=AsyncMock())
+            controller = SimpleNamespace(call=AsyncMock())
+            visible = True
+            panel = StepDebugPanel(MagicMock(), controller, lambda:('task', 'step'), lambda _:'run',
+                lambda:None, page=lambda:'editor', edit_controls=lambda:True, state=DebugState(),
+                logs_allowed=lambda: visible)
             panel.trial_area = MagicMock(is_deleted=False)
-            with patch("taskweave.desktop.components.step_debug.ui", MagicMock()):
-                await panel.poll()
-                count = controller.call.await_count
-                for _ in range(5): await panel.poll()
-                self.assertEqual(controller.call.await_count, count)
-                await panel.refresh_trial()
-                self.assertEqual(controller.call.await_count, count + 1)
+            panel.refresh_trial = AsyncMock()
+            panel._live_logs = SimpleNamespace(on_change=AsyncMock())
+            await panel.on_changes({('run', 'other'), ('log', 'other')})
+            panel.refresh_trial.assert_not_awaited()
+            await panel.on_changes({('log', 'run')})
+            panel.refresh_trial.assert_not_awaited()
+            panel._live_logs.on_change.assert_awaited_once()
+            await panel.on_changes({('run', 'run'), ('result', 'run')})
+            panel.refresh_trial.assert_awaited_once()
+            visible = False
+            await panel.on_changes({('run', 'run')})
+            panel.refresh_trial.assert_awaited_once()
+            visible = True
+            await panel.on_changes({('resync', '')})
+            self.assertEqual(panel.refresh_trial.await_count, 2)
         asyncio.run(scenario())
 
-    def test_poll_does_not_overlap_pending_refresh(self):
+    def test_deleted_selected_trial_recovers_remaining_history(self):
+        from taskweave.core.validation import TaskError
         async def scenario():
-            entered, release = asyncio.Event(), asyncio.Event()
-            async def call(op, **kwargs):
-                if op == "run.get":
-                    entered.set()
-                    await release.wait()
-                    return dict(run_id="run", status="RUNNING", attempts=[], results=[])
-                return []
-            controller = SimpleNamespace(call=AsyncMock(side_effect=call))
-            panel = StepDebugPanel(MagicMock(), controller, lambda:("task", "step"), lambda _:"run", lambda:None,
-                                  page=lambda:"editor", edit_controls=lambda:True, state=DebugState(), pending_inputs=AsyncMock())
+            trials, calls = {'step': 'removed'}, []
+            async def read(operation, **params):
+                calls.append((operation, params))
+                if operation == 'run.list':
+                    return [{'run_id': 'older', 'trial_step_id': 'step', 'status': 'SUCCEEDED'}]
+                if operation == 'run.get' and params['run_id'] == 'removed':
+                    raise TaskError('RUN_NOT_FOUND')
+                return {'run_id': 'older', 'status': 'SUCCEEDED', 'attempts': [], 'results': []}
+            state = DebugState()
+            panel = StepDebugPanel(MagicMock(), SimpleNamespace(call=read), lambda: ('task', 'step'), trials.get,
+                lambda:None, page=lambda:'editor', trials=trials, edit_controls=lambda:True, state=state,
+                pending_inputs=AsyncMock(), debug_round_fresh=lambda: True)
             panel.trial_area = MagicMock(is_deleted=False)
-            with patch("taskweave.desktop.components.step_debug.ui", MagicMock()):
-                pending = asyncio.create_task(panel.refresh_trial())
-                await entered.wait()
-                await panel.poll()
-                self.assertEqual(controller.call.await_count, 1)
-                release.set()
-                await pending
+            panel.history_control = MagicMock(is_deleted=False)
+            await panel.on_changes({('run', 'removed')})
+            self.assertEqual(trials, {'step': 'older'})
+            self.assertEqual([op for op, params in calls], ['run.get', 'run.list', 'run.get'])
         asyncio.run(scenario())
 
     def test_success_output_uses_each_attempt_execution_path(self):
@@ -394,6 +463,11 @@ class StepDebugSessionTests(unittest.TestCase):
             panel.trial_area = MagicMock(is_deleted=False)
             with patch('taskweave.desktop.components.step_debug.ui', MagicMock()) as ui:
                 await panel.refresh_trial()
+                self.assertFalse(any(c.args[0] == 'run.output' for c in controller.call.await_args_list))
+                loaders = [call.args[1] for call in panel.button.call_args_list if call.args[0] == '查看业务数据']
+                self.assertEqual(len(loaders), 2)
+                for load in loaders:
+                    await load()
                 outputs = [item.kwargs['value'] for item in ui.textarea.call_args_list]
                 self.assertEqual(len(outputs), 2)
                 self.assertIn('/root/each/0/body/step', outputs[0])
@@ -430,97 +504,38 @@ class StepDebugSessionTests(unittest.TestCase):
                 labels = [c.args[0] for c in ui.label.call_args_list]
                 self.assertTrue(any("BUSINESS_ASSERTION_FAILED" in text for text in labels))
                 self.assertFalse(any("无业务数据输出" in text for text in labels))
-            controller.trial_feedback.assert_awaited_once_with("run", "second")
+            controller.trial_feedback.assert_not_awaited()
+            self.assertEqual(state.feedback["attempt_id"], "b")
             self.assertEqual(state.feedback_run_id, "run")
         asyncio.run(scenario())
 
-    def test_late_trial_feedback_does_not_replace_feedback_for_next_step(self):
-        async def scenario():
+    def test_late_failure_details_do_not_replace_new_step_run_or_page(self):
+        async def scenario(change_target):
             entered, release = asyncio.Event(), asyncio.Event()
-            identity = ["task", "step-a", 2, 4]
-            trials = {"step-a":"run-a"}
-            state = DebugState()
-            controller = SimpleNamespace(
-                call=AsyncMock(side_effect=[
-                    {"run_id":"run-a", "status":"FAILED", "attempts":[{"valid":True,"status":"FAILED","step_id":"step-a","attempt_no":1,"error_code":"E","error_summary":"failed","attempt_id":"attempt-a"}], "results":[]},
-                    [{"step_id":"step-a","name":"Old step"}],
-                ]),
-                trial_feedback=AsyncMock(),
-            )
-            async def wait_feedback(*_args):
+            identity, page = ['task', 'step'], ['editor']
+            trials = {'step': 'old-run'}
+            state = DebugState(feedback={'attempt_id': 'old'}, feedback_run_id='old-run')
+            async def wait_feedback(*_):
                 entered.set()
                 await release.wait()
-                return {"run_id":"run-a", "summary":"OLD STEP A"}
-            controller.trial_feedback.side_effect = wait_feedback
-            area = MagicMock(is_deleted=False)
-            area.__enter__ = MagicMock(return_value=area)
-            area.__exit__ = MagicMock(return_value=False)
-            panel = StepDebugPanel(
-                MagicMock(), controller, lambda:tuple(identity), lambda step:trials.get(step), lambda:None,
-                page=lambda:"editor", task_id=lambda:identity[0], step_id=lambda:identity[1],
-                edit_controls=lambda:{"code":object()}, trials=trials, state=state,
-                pending_inputs=AsyncMock(), step_result_dialog=AsyncMock(),
-                navigate_step_debug=AsyncMock(), debug_round_fresh=lambda:False,
-            )
-            panel.trial_area = area
-            state.feedback = {"run_id":"run-b", "summary":"NEW STEP B"}
-            state.feedback_run_id = "run-b"
-            with patch("taskweave.desktop.components.step_debug.ui", MagicMock()):
-                pending = asyncio.create_task(panel.refresh_trial())
-                await entered.wait()
-                identity[:] = ["task", "step-b", 3, 5]
-                release.set()
-                await pending
-            self.assertEqual(state.feedback, {"run_id":"run-b", "summary":"NEW STEP B"})
-            self.assertEqual(state.feedback_run_id, "run-b")
-            self.assertEqual([call.args[0] for call in controller.call.await_args_list], ["run.get", "step.list"])
-            self.assertNotIn("run.events", [call.args[0] for call in controller.call.await_args_list])
-
-        asyncio.run(scenario())
-
-    def test_late_trial_feedback_is_ignored_after_run_replacement_or_page_leave(self):
-        async def scenario(change_identity):
-            entered, release = asyncio.Event(), asyncio.Event()
-            identity = ["task", "step-a", 2, 4]
-            page = ["editor"]
-            trials = {"step-a":"run-a"}
-            state = DebugState(feedback={"run_id":"run-new", "summary":"CURRENT"}, feedback_run_id="run-new")
-            controller = SimpleNamespace(
-                call=AsyncMock(side_effect=[
-                    {"run_id":"run-a", "status":"FAILED", "attempts":[{"valid":True,"status":"FAILED","step_id":"step-a","attempt_no":1,"error_code":"E","error_summary":"failed","attempt_id":"attempt-a"}], "results":[]},
-                    [{"step_id":"step-a","name":"Step"}],
-                ]),
-                trial_feedback=AsyncMock(),
-            )
-            async def wait_feedback(*_args):
-                entered.set()
-                await release.wait()
-                return {"run_id":"run-a", "summary":"STALE"}
-            controller.trial_feedback.side_effect = wait_feedback
-            area = MagicMock(is_deleted=False)
-            area.__enter__ = MagicMock(return_value=area)
-            area.__exit__ = MagicMock(return_value=False)
-            panel = StepDebugPanel(
-                MagicMock(), controller, lambda:tuple(identity), lambda step:trials.get(step), lambda:None,
-                page=lambda:page[0], task_id=lambda:identity[0], step_id=lambda:identity[1],
-                edit_controls=lambda:{"code":object()}, trials=trials, state=state,
-                pending_inputs=AsyncMock(), step_result_dialog=AsyncMock(),
-                navigate_step_debug=AsyncMock(), debug_round_fresh=lambda:False,
-            )
-            panel.trial_area = area
-            with patch("taskweave.desktop.components.step_debug.ui", MagicMock()):
-                pending = asyncio.create_task(panel.refresh_trial())
-                await entered.wait()
-                change_identity(identity, page, trials)
-                release.set()
-                await pending
-            self.assertEqual(state.feedback, {"run_id":"run-new", "summary":"CURRENT"})
-            self.assertEqual(state.feedback_run_id, "run-new")
-            self.assertNotIn("run.events", [call.args[0] for call in controller.call.await_args_list])
-
+                return {'attempt_id': 'old', 'failed_action': 'old details'}
+            controller = SimpleNamespace(trial_feedback=wait_feedback)
+            panel = StepDebugPanel(MagicMock(), controller, lambda:tuple(identity), trials.get, lambda:None,
+                page=lambda:page[0], edit_controls=lambda:True, state=state)
+            panel.trial_area = MagicMock(is_deleted=False)
+            pending = asyncio.create_task(panel.load_failure_details(tuple(identity), 'old-run', 'old'))
+            await entered.wait()
+            change_target(identity, page, trials)
+            state.feedback = {'attempt_id': 'new'}
+            state.feedback_run_id = 'new-run'
+            release.set()
+            await pending
+            self.assertEqual(state.feedback, {'attempt_id': 'new'})
+            self.assertEqual(state.feedback_run_id, 'new-run')
         async def run_all():
-            await scenario(lambda identity, page, trials: trials.__setitem__("step-a", "run-new"))
-            await scenario(lambda identity, page, trials: page.__setitem__(0, "tasks"))
+            await scenario(lambda identity, page, trials: identity.__setitem__(1, 'new-step'))
+            await scenario(lambda identity, page, trials: trials.__setitem__('step', 'new-run'))
+            await scenario(lambda identity, page, trials: page.__setitem__(0, 'tasks'))
         asyncio.run(run_all())
 
     def test_late_trial_start_does_not_attach_run_to_next_step(self):
@@ -569,6 +584,29 @@ class StepDebugSessionTests(unittest.TestCase):
 
         asyncio.run(scenario())
 
+
+    def test_continue_input_submission_does_not_promote_untouched_defaults(self):
+        async def scenario(scope):
+            from taskweave.presentation.debug import TrialInputDraft
+            draft = TrialInputDraft()
+            draft.task.configure({'properties': {'final_action': {'type': 'string', 'default': 'task-default'},
+                                                'untouched': {'type': 'string', 'default': 'automatic'}}}, {})
+            draft.step.configure({'properties': {'final_action': {'type': 'string', 'default': 'save'}}}, {})
+            draft.task.apply({'final_action': 'submit'})
+            run = {'run_id': 'previous', 'environment_id': None, 'can_end': True, 'status': 'PAUSED', 'attempts': []}
+            controller = SimpleNamespace(call=AsyncMock(return_value=run),
+                run_request=AsyncMock(return_value={'waiting_input': {'scope': scope, 'step_id': 'step'}}))
+            resume = AsyncMock()
+            session = StepDebugSession(controller=controller, identity=lambda: ('task', 'step'), task_id=lambda: 'task',
+                save_editor=AsyncMock(), trial_form=lambda: None, trial_environment=lambda: None,
+                environment_select=AsyncMock(), trial_variables=AsyncMock(), trials={'step': 'previous'}, button=AsyncMock(),
+                confirm_end=AsyncMock(), resume_inputs=resume, refresh_trial=AsyncMock(),
+                refresh_trial_inputs=AsyncMock(), update_environment=AsyncMock(), reset_feedback=AsyncMock(),
+                trial_start_status=lambda: None, debug_state=draft.state)
+            await session.start_trial(continue_session=True, saved={'step_id': 'step'})
+            self.assertEqual(resume.await_args.args[1], {'final_action': 'submit'} if scope == 'task' else {})
+        asyncio.run(scenario('task'))
+        asyncio.run(scenario('step'))
 
 if __name__ == "__main__":
     unittest.main()

@@ -24,6 +24,52 @@ class _Dialog:
 
 
 class StepAIEditorTests(unittest.TestCase):
+    def test_dismissing_ai_description_options_leaves_step_draft_unwritten(self):
+        save = AsyncMock(return_value={'step_id': 'step', 'content_hash': 'v1'})
+        editor = StepAIEditor(SimpleNamespace(), MagicMock(), save, lambda: None,
+                              lambda: {}, lambda: ('task', 'step', 1, 1))
+        with patch('taskweave.desktop.components.step_ai.ui') as fake_ui:
+            fake_ui.dialog.return_value = _Dialog()
+            asyncio.run(editor.generate_goal_dialog())
+        save.assert_not_awaited()
+
+    def test_description_adoption_keeps_edits_made_after_generation(self):
+        saved = {'step_id': 'step', 'content_hash': 'v1', 'step_description': 'old', 'step_notes': ''}
+        fields = {'step_description': SimpleNamespace(value='new user edit'),
+                  'step_notes': SimpleNamespace(value='')}
+        actions = {}
+        def button(label, action, **_):
+            actions[label] = action
+        editor = StepAIEditor(SimpleNamespace(call=AsyncMock(return_value=saved)), button,
+                              AsyncMock(), lambda: None, lambda: fields, lambda: ('task', 'step', 1, 1))
+        async def scenario():
+            await editor.preview_goal(saved, 'AI suggestion')
+            with self.assertRaises(TaskError) as stopped:
+                await actions['采纳步骤描述']()
+            self.assertEqual(stopped.exception.code, 'EDIT_CONFLICT')
+            self.assertEqual(fields['step_description'].value, 'new user edit')
+            editor.save_editor.assert_not_awaited()
+        with patch('taskweave.desktop.components.step_ai.ui'):
+            asyncio.run(scenario())
+
+    def test_candidate_check_reads_current_tab_draft_before_accepting(self):
+        async def scenario():
+            identity = ('task', 'step', 1, 1)
+            saved = {'step_id': 'step', 'content_hash': 'base', 'step_content': 'original'}
+            request = {'saved': saved, 'params': {}}
+            code = SimpleNamespace(value='original')
+            async def flush():
+                code.value = 'edited while the candidate was open'
+            editor = StepAIEditor(
+                SimpleNamespace(call=AsyncMock(return_value=saved)), MagicMock(), AsyncMock(),
+                lambda: None, lambda: {'code': code}, lambda: identity,
+                authoring_request=lambda _: request, flush_draft=flush,
+            )
+            with self.assertRaises(TaskError) as stopped:
+                await editor._validate_retained_request(request, identity)
+            self.assertEqual(stopped.exception.code, 'EDIT_CONFLICT')
+        asyncio.run(scenario())
+
     def test_adopt_and_debug_saves_before_start_and_keeps_saved_code_on_start_failure(self):
         async def scenario():
             events = []
@@ -63,6 +109,24 @@ class StepAIEditorTests(unittest.TestCase):
             self.assertEqual(code.value, 'baseline')
             editor.start_debug.assert_not_awaited()
             close.assert_not_called()
+        asyncio.run(scenario())
+
+    def test_adopting_inline_keeps_the_same_editor_and_new_field_input(self):
+        async def scenario():
+            code = SimpleNamespace(value='original')
+            notes = SimpleNamespace(value='submitted')
+            async def save():
+                notes.value = 'typed while saving'
+                return {'step_id': 'step', 'step_content': code.value}
+            def rebuild_from_saved():
+                notes.value = 'submitted'
+            editor = StepAIEditor(SimpleNamespace(), MagicMock(), save, lambda: None,
+                                  lambda: {'code': code, 'step_notes': notes},
+                                  lambda: ('task', 'step', 1, 1), review_host=lambda: {})
+            await editor._adopt_content(AsyncMock(return_value='candidate'), editor.identity(),
+                                        MagicMock(), AsyncMock(side_effect=rebuild_from_saved))
+            self.assertEqual(code.value, 'candidate')
+            self.assertEqual(notes.value, 'typed while saving')
         asyncio.run(scenario())
 
     def test_adopt_late_save_or_newer_draft_never_starts_debug(self):
@@ -108,9 +172,9 @@ class StepAIEditorTests(unittest.TestCase):
         from taskweave.application.service import Application
         from taskweave.desktop.controller import DesktopController
         with tempfile.TemporaryDirectory() as home, Application(home) as app:
-            task = app.repo.create_task('code assistant')
-            code = 'async def run(ctx, inputs):\n    return ctx.result(data={"contract_id": "DEMO-100"})\n'
-            saved = app.repo.save_step(task['task_id'], {'name': 'query', 'step_content': code})
+            task = app.repositories.tasks.create_task('code assistant')
+            code = 'async def run(ctx, inputs):\n    return ctx.result(data={"record_id": "ITEM-100"})\n'
+            saved = app.repositories.steps.save_step(task['task_id'], {'name': 'query', 'step_content': code})
             controller = DesktopController(app)
             editor = StepAIEditor(controller, MagicMock(), AsyncMock(return_value=saved),
                                   lambda: None, lambda: {}, lambda: ('task', saved['step_id'], 0, 0),
@@ -123,7 +187,7 @@ class StepAIEditorTests(unittest.TestCase):
                 request = controller.authoring_request(saved['step_id'])
                 self.assertTrue(request['params']['export_only'])
                 prompt = request['task'].result()['prompt']
-                self.assertIn('DEMO-100', prompt)
+                self.assertIn('ITEM-100', prompt)
                 self.assertIn('保留记录编号，增加金额输出', prompt)
                 current = await controller.call('step.get', step_id=saved['step_id'])
                 self.assertEqual(current['step_content'], code)
@@ -134,8 +198,8 @@ class StepAIEditorTests(unittest.TestCase):
         from taskweave.application.service import Application
         from taskweave.desktop.controller import DesktopController
         with tempfile.TemporaryDirectory() as home, Application(home) as app:
-            task = app.repo.create_task('default environment')
-            saved = app.repo.save_step(task['task_id'], {'name': 'goal',
+            task = app.repositories.tasks.create_task('default environment')
+            saved = app.repositories.steps.save_step(task['task_id'], {'name': 'goal',
                 'step_content': 'async def run(ctx, inputs):\n    return ctx.result(data=inputs)\n'})
             controller = DesktopController(app)
             editor = StepAIEditor(controller, MagicMock(), AsyncMock(return_value=saved),
@@ -253,9 +317,9 @@ class StepAIEditorTests(unittest.TestCase):
         from taskweave.presentation.state import DebugState
         for rounds in (-1, 0, 1):
             with self.subTest(rounds=rounds), tempfile.TemporaryDirectory() as home, Application(home) as app:
-                task = app.repo.create_task('repair without failure')
+                task = app.repositories.tasks.create_task('repair without failure')
                 code = 'async def run(ctx, inputs):\n    return ctx.result()\n'
-                saved = app.repo.save_step(task['task_id'], {'name': 'step', 'step_content': code})
+                saved = app.repositories.steps.save_step(task['task_id'], {'name': 'step', 'step_content': code})
                 app.authoring.conversations[saved['step_id']] = [
                     {'role': 'user', 'content': 'earlier requirement'},
                     {'role': 'assistant', 'content': 'earlier candidate'},
@@ -327,8 +391,8 @@ class StepAIEditorTests(unittest.TestCase):
 
         model = SlowModel()
         with tempfile.TemporaryDirectory() as home, Application(home, model) as app:
-            task = app.repo.create_task('retained AI')
-            step = app.repo.save_step(task['task_id'], {'name': 'original',
+            task = app.repositories.tasks.create_task('retained AI')
+            step = app.repositories.steps.save_step(task['task_id'], {'name': 'original',
                 'step_content': 'async def run(ctx, inputs):\n    return ctx.result(data=inputs)\n'})
             controller = DesktopController(app)
             async def scenario():
@@ -346,7 +410,7 @@ class StepAIEditorTests(unittest.TestCase):
                 proposal = await asyncio.shield(request['task'])
                 self.assertIn('"new": True', proposal['proposed_content'])
                 self.assertEqual(model.requests, 1)
-                self.assertEqual(app.repo.step(step['step_id'])['step_content'], step['step_content'])
+                self.assertEqual(app.repositories.steps.step(step['step_id'])['step_content'], step['step_content'])
                 self.assertEqual(request['saved']['content_hash'], step['content_hash'])
             try:
                 asyncio.run(scenario())

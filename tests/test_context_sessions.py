@@ -2,12 +2,12 @@ import asyncio
 import base64
 import tempfile
 import unittest
+from taskweave.infrastructure.sqlite_storage import SQLiteStorage
+from taskweave.infrastructure.repositories import build_sqlite_repositories
 from taskweave.application.planning import PlanningService
 from taskweave.core.ports import AuthoringContribution, ContextCollection, ContextItem, ContextView
 from taskweave.core.validation import TaskError
 from taskweave.infrastructure.context_sessions import ContextSessions
-from taskweave.infrastructure.plan_repository import PlanRepository
-from taskweave.infrastructure.repository import Repository
 
 
 class Provider:
@@ -46,57 +46,57 @@ class ContextSessionTests(unittest.TestCase):
     @staticmethod
     def planning_service(plans, sessions, registry, uow):
         from pathlib import Path
-        return PlanningService(plans, None, None, sessions, None, registry, None, None, None, None, None, uow, Path("."))
+        return PlanningService(plans.plans, plans.plan_contexts, plans.plan_generations, sessions, None, registry, None, None, None, None, None, uow, Path("."))
 
     def test_planning_service_collection_operation_is_read_only(self):
         with tempfile.TemporaryDirectory() as home:
-            repo = Repository(home); plans = PlanRepository(repo); registry = Registry(Provider())
-            sessions = ContextSessions(registry, repo, plans, repo.home / "plans")
+            repo = build_sqlite_repositories(SQLiteStorage(home)); plans = repo; registry = Registry(Provider())
+            sessions = ContextSessions(registry, repo.environments, plans.plans, repo.tasks.store.home / "plans")
             self.addCleanup(sessions.close)
-            plan = plans.create('P')
-            plan = plans.update(plan['plan_id'], plan['revision'], 'P', plugin_ids=['fake'])
-            service = self.planning_service(plans, sessions, registry, repo.unit_of_work)
+            plan = plans.plans.create('P')
+            plan = plans.plans.update(plan['plan_id'], plan['revision'], 'P', plugin_ids=['fake'])
+            service = self.planning_service(plans, sessions, registry, repo.tasks.store.unit_of_work)
             result = service.context_collect(plan_id=plan['plan_id'], expected_revision=plan['revision'], provider_id='fake.page')
             self.assertIn('capture', result)
             self.assertNotIn('plan', result)
-            self.assertEqual(plans.get(plan['plan_id'])['revision'], plan['revision'])
-            self.assertEqual(plans.contexts(plan['plan_id']), [])
+            self.assertEqual(plans.plans.get(plan['plan_id'])['revision'], plan['revision'])
+            self.assertEqual(plans.plan_contexts.contexts(plan['plan_id']), [])
 
     def test_plan_collection_returns_original_sensitive_evidence_without_saving(self):
         with tempfile.TemporaryDirectory() as home:
-            repo = Repository(home)
-            plans = PlanRepository(repo)
-            sessions = ContextSessions(Registry(Provider()), repo, plans, repo.home / "plans")
+            repo = build_sqlite_repositories(SQLiteStorage(home))
+            plans = repo
+            sessions = ContextSessions(Registry(Provider()), repo.environments, plans.plans, repo.tasks.store.home / "plans")
             self.addCleanup(sessions.close)
-            plan = plans.create("原文保存")
-            plan = plans.update(plan["plan_id"], plan["revision"], "原文保存", plugin_ids=["fake"])
+            plan = plans.plans.create("原文保存")
+            plan = plans.plans.update(plan["plan_id"], plan["revision"], "原文保存", plugin_ids=["fake"])
             result = sessions.collect(plan["plan_id"], plan["revision"], "fake.page", {"secret_evidence": "password=abcd1234"})
             self.assertEqual(result['capture']['items'][0]['content'], "password=abcd1234")
-            self.assertEqual(plans.contexts(plan["plan_id"]), [])
+            self.assertEqual(plans.plan_contexts.contexts(plan["plan_id"]), [])
 
     def test_plan_collection_returns_complete_preview_image_without_saving(self):
         with tempfile.TemporaryDirectory() as home:
-            repo = Repository(home)
-            plans = PlanRepository(repo)
-            sessions = ContextSessions(Registry(Provider()), repo, plans, repo.home / "plans")
+            repo = build_sqlite_repositories(SQLiteStorage(home))
+            plans = repo
+            sessions = ContextSessions(Registry(Provider()), repo.environments, plans.plans, repo.tasks.store.home / "plans")
             self.addCleanup(sessions.close)
-            plan = plans.create("预览")
-            plan = plans.update(plan["plan_id"], plan["revision"], "预览", plugin_ids=["fake"])
+            plan = plans.plans.create("预览")
+            plan = plans.plans.update(plan["plan_id"], plan["revision"], "预览", plugin_ids=["fake"])
             encoded = base64.b64encode(b"capture" * 10000).decode("ascii")
             collected = sessions.collect(plan["plan_id"], plan["revision"], "fake.page", {"image_base64": encoded})
             self.assertEqual(collected['capture']['views'][0]['data']['image_base64'], encoded)
             self.assertGreater(len(collected['capture']['items'][0]['content']), 65536)
-            self.assertEqual(PlanRepository(Repository(home)).contexts(plan["plan_id"]), [])
+            self.assertEqual(build_sqlite_repositories(SQLiteStorage(home)).plan_contexts.contexts(plan["plan_id"]), [])
 
     def test_busy_configuration_change_and_stale_delete_preserve_plan_session(self):
         with tempfile.TemporaryDirectory() as home:
-            repo = Repository(home); plans = PlanRepository(repo); provider = Provider()
+            repo = build_sqlite_repositories(SQLiteStorage(home)); plans = repo; provider = Provider()
             registry = Registry(provider)
-            sessions = ContextSessions(registry, repo, plans, repo.home / "plans")
+            sessions = ContextSessions(registry, repo.environments, plans.plans, repo.tasks.store.home / "plans")
             self.addCleanup(sessions.close)
-            service = self.planning_service(plans, sessions, registry, repo.unit_of_work)
-            plan = plans.create("P")
-            plan = plans.update(plan["plan_id"], 1, "P", plugin_ids=["fake"])
+            service = self.planning_service(plans, sessions, registry, repo.tasks.store.unit_of_work)
+            plan = plans.plans.create("P")
+            plan = plans.plans.update(plan["plan_id"], 1, "P", plugin_ids=["fake"])
             collected = sessions.collect(plan["plan_id"], 2, "fake.page")
             self.assertNotIn('plan', collected)
             session = sessions.sessions[plan["plan_id"]]
@@ -105,8 +105,8 @@ class ContextSessionTests(unittest.TestCase):
                 with self.assertRaises(TaskError) as busy:
                     service.update(plan_id=plan["plan_id"], expected_revision=plan["revision"], name="P", plugin_ids=[])
                 self.assertEqual(busy.exception.code, "CONTEXT_SESSION_BUSY")
-                self.assertEqual(plans.get(plan["plan_id"])["plugin_ids"], ["fake"])
-                self.assertEqual(plans.get(plan["plan_id"])["revision"], 2)
+                self.assertEqual(plans.plans.get(plan["plan_id"])["plugin_ids"], ["fake"])
+                self.assertEqual(plans.plans.get(plan["plan_id"])["revision"], 2)
             finally:
                 session.busy.release()
             with self.assertRaises(TaskError) as stale:
@@ -117,11 +117,11 @@ class ContextSessionTests(unittest.TestCase):
 
     def test_targets_only_list_existing_resources_and_reject_replaced_session(self):
         with tempfile.TemporaryDirectory() as home:
-            repo = Repository(home); plans = PlanRepository(repo); provider = Provider()
-            sessions = ContextSessions(Registry(provider), repo, plans, repo.home / "plans")
+            repo = build_sqlite_repositories(SQLiteStorage(home)); plans = repo; provider = Provider()
+            sessions = ContextSessions(Registry(provider), repo.environments, plans.plans, repo.tasks.store.home / "plans")
             self.addCleanup(sessions.close)
-            plan = plans.create("P")
-            plan = plans.update(plan["plan_id"], 1, "P", plugin_ids=["fake"])
+            plan = plans.plans.create("P")
+            plan = plans.plans.update(plan["plan_id"], 1, "P", plugin_ids=["fake"])
             self.assertEqual(sessions.targets(plan["plan_id"], "fake.page"), {"session_id": None, "targets": []})
             self.assertEqual(provider.opens, 0)
             self.assertEqual(sessions.list(), [])
@@ -138,13 +138,13 @@ class ContextSessionTests(unittest.TestCase):
 
     def test_end_busy_session_preserves_it_and_old_plugin_has_no_targets(self):
         with tempfile.TemporaryDirectory() as home:
-            repo = Repository(home); plans = PlanRepository(repo); provider = Provider()
+            repo = build_sqlite_repositories(SQLiteStorage(home)); plans = repo; provider = Provider()
             registry = Registry(provider)
             registry.plugins[0].list_context_targets = None
-            sessions = ContextSessions(registry, repo, plans, repo.home / "plans")
+            sessions = ContextSessions(registry, repo.environments, plans.plans, repo.tasks.store.home / "plans")
             self.addCleanup(sessions.close)
-            plan = plans.create("P")
-            plan = plans.update(plan["plan_id"], 1, "P", plugin_ids=["fake"])
+            plan = plans.plans.create("P")
+            plan = plans.plans.update(plan["plan_id"], 1, "P", plugin_ids=["fake"])
             sessions.collect(plan["plan_id"], 2, "fake.page")
             available = sessions.targets(plan["plan_id"], "fake.page")
             self.assertEqual(available["targets"], [])
@@ -163,13 +163,13 @@ class ContextSessionTests(unittest.TestCase):
 
     def test_same_plan_reuses_resource_and_end_closes_once(self):
         with tempfile.TemporaryDirectory() as home:
-            repo = Repository(home); plans = PlanRepository(repo); provider = Provider()
-            sessions = ContextSessions(Registry(provider), repo, plans, repo.home / "plans")
-            plan = plans.create("P")
-            plan = plans.update(plan["plan_id"], 1, "P", plugin_ids=["fake"])
+            repo = build_sqlite_repositories(SQLiteStorage(home)); plans = repo; provider = Provider()
+            sessions = ContextSessions(Registry(provider), repo.environments, plans.plans, repo.tasks.store.home / "plans")
+            plan = plans.plans.create("P")
+            plan = plans.plans.update(plan["plan_id"], 1, "P", plugin_ids=["fake"])
             first = sessions.collect(plan["plan_id"], 2, "fake.page")
             second = sessions.collect(plan["plan_id"], 2, "fake.page")
             self.assertEqual(provider.opens, 1)
-            self.assertEqual(len(plans.contexts(plan["plan_id"])), 0)
+            self.assertEqual(len(plans.plan_contexts.contexts(plan["plan_id"])), 0)
             sessions.end(plan["plan_id"])
             self.assertEqual(provider.closes, 1)

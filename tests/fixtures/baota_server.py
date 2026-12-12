@@ -205,10 +205,10 @@ def concurrent_journal_registry():
     """
     import asyncio
     from taskweave.plugins.registry import Registry
-    from taskweave_baota_dashboard import BaotaDashboardPlugin
-    class ConcurrentPlugin(BaotaDashboardPlugin):
+    from taskweave_bt_panel import BtPanelPlugin
+    class ConcurrentPlugin(BtPanelPlugin):
         def actions(self):
-            actions=super().actions(); original=actions['baota_dashboard.check_config']
+            actions=super().actions(); original=actions['bt_panel.check_config']
             class ConcurrentAction:
                 spec=original.spec
                 async def preflight(self,ctx,inputs): return await original.preflight(ctx,inputs)
@@ -219,5 +219,5 @@ def concurrent_journal_registry():
                     rejected=[r for r in responses if isinstance(r,Exception)]
                     if any(getattr(r,'code',None)!='BAOTA_DIAGNOSTIC_CAPACITY' for r in rejected): raise rejected[0]
                     return {'completion':'completed','response':{'status':True,'msg':'fixture batch done'}}
-            actions['baota_dashboard.check_config']=ConcurrentAction(); return actions
+            actions['bt_panel.check_config']=ConcurrentAction(); return actions
     return Registry([ConcurrentPlugin()])

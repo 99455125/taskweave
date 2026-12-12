@@ -18,10 +18,10 @@ class StepContextPanelTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as home, Application(
             home, registry_factory="tests.test_context_targets_runtime:build_registry"
         ) as app:
-            task_id = app.repo.create_task("本地上下文")['task_id']
-            step = app.repo.save_step(task_id, {
+            task_id = app.repositories.tasks.create_task("本地上下文")['task_id']
+            step = app.repositories.steps.save_step(task_id, {
                 "name": "本地步骤", "step_content": "async def run(ctx, inputs):\n    return ctx.result(data=inputs)\n",
-                "capabilities": ["demo.echo"],
+                "capabilities": ["fixture.echo"],
             })
             controller = DesktopController(app)
             state = ContextPageState()
@@ -29,11 +29,11 @@ class StepContextPanelTests(unittest.TestCase):
             panel = StepContextPanel(controller, state, lambda: step['step_id'], None, None, None, pending)
             draft = MagicMock()
             draft.payload.return_value = [{
-                "capture": {"items": [{"kind": "text", "source": "demo.page", "content": "local fixture capture"}], "views": []},
+                "capture": {"items": [{"kind": "text", "source": "fixture.page", "content": "local fixture capture"}], "views": []},
                 "request": {"fixture": True}, "label": "本地夹具",
             }]
             async def scenario():
-                await panel.save_batch(None, "demo.page", "本地上下文组", "", draft)
+                await panel.save_batch(None, "fixture.page", "本地上下文组", "", draft)
                 entries = await controller.call("context.list", step_id=step['step_id'])
                 self.assertEqual(entries[0]['captures'][0]['label'], "本地夹具")
                 capture = await controller.call("context.capture.get", context_id=entries[0]['context_id'], capture_id=entries[0]['captures'][0]['capture_id'], step_id=step['step_id'])
@@ -367,8 +367,8 @@ class EmptyContextEntryTests(unittest.TestCase):
         from nicegui.client import Client
         from nicegui.page import page
         async def scenario(app,client):
-            task=app.repo.create_task('no context plugin')
-            step=app.repo.save_step(task['task_id'],{'name':'empty','step_content':'async def run(ctx, inputs):\n    return ctx.result(data={})\n'})
+            task=app.repositories.tasks.create_task('no context plugin')
+            step=app.repositories.steps.save_step(task['task_id'],{'name':'empty','step_content':'async def run(ctx, inputs):\n    return ctx.result(data={})\n'})
             original_button=ui.button
             callbacks={}
             def button(*args,**kwargs):

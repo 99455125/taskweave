@@ -14,8 +14,11 @@ from taskweave.infrastructure.worker import list_plugin_context_targets, record_
 
 
 class _PlanFiles:
-    def __init__(self, root, collection_id):
+    def __init__(self, root, collection_id, scope):
         self.root = Path(root) / "staging" / collection_id
+        from taskweave.infrastructure.datasets import Datasets
+        # Collection snapshots stay in memory; only execution results persist them.
+        self.datasets = Datasets(Path(root).parent, scope)
 
     async def allocate_file(self, name):
         self.root.mkdir(parents=True, exist_ok=True)
@@ -52,9 +55,10 @@ class _Session:
             raise TaskError("CONTEXT_PROVIDER_UNAVAILABLE", provider_id)
         collection_id = uid()
         public, secrets = self.environments.environment(self.environment_id)
+        scope = Scope(self.task_id, self.session_id, self.step_id or collection_id, collection_id)
         pc = PluginContext(
-            Scope(self.task_id, self.session_id, self.step_id or collection_id, collection_id),
-            _PlanFiles(self.root, collection_id), self.resources, public, secrets,
+            scope,
+            _PlanFiles(self.root, collection_id, scope), self.resources, public, secrets,
             threading.Event(), lambda *args: None,
         )
         pc.task_parameters = self.task_parameters

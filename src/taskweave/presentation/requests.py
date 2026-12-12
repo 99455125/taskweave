@@ -1,5 +1,4 @@
-"""Candidate validation and compatibility export for retained application requests."""
-from taskweave.application.authoring_sessions import AuthoringRequests
+"""Validate retained authoring candidates against current editor state."""
 from taskweave.core.validation import TaskError
 
 

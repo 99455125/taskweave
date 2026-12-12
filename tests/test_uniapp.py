@@ -9,8 +9,9 @@ import tempfile
 import threading
 import unittest
 from taskweave.core.ports import Scope
-from taskweave.infrastructure.storage import Results,uid
-from taskweave.infrastructure.worker import PluginContext,Resources
+from taskweave.infrastructure.storage import Results
+from taskweave.infrastructure.sqlite_storage import uid
+from taskweave.infrastructure.resource_sessions import PluginContext,Resources
 from taskweave.plugins.registry import Registry
 from taskweave.core.validation import TaskError
 from tests.fixtures.uniapp_project import project,compatible_test_node

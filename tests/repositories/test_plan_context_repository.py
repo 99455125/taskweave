@@ -3,19 +3,19 @@ import unittest
 from pathlib import Path
 
 from taskweave.infrastructure.repositories import build_sqlite_repositories
-from taskweave.infrastructure.storage import Store
+from taskweave.infrastructure.sqlite_storage import SQLiteStorage
 
 
 class PlanContextRepositoryTests(unittest.TestCase):
     def test_plan_context_mutations_return_plan_mappings_and_preserve_revision_at_boundary(self):
         with tempfile.TemporaryDirectory() as directory:
-            repos = build_sqlite_repositories(Store(Path(directory)))
+            repos = build_sqlite_repositories(SQLiteStorage(Path(directory)))
             plan = repos.plans.create("plan")
 
             def add_context(name):
                 result = repos.plan_contexts.save_context_batch(
                     plan["plan_id"], repos.plans.get(plan["plan_id"])["revision"], None,
-                    "demo.page", name, "", [{"label": "one", "capture": {"items": [{"content": name}], "views": []}, "request": {}}],
+                    "fixture.page", name, "", [{"label": "one", "capture": {"items": [{"content": name}], "views": []}, "request": {}}],
                 )
                 return result["group"]
 
@@ -40,10 +40,10 @@ class PlanContextRepositoryTests(unittest.TestCase):
 
     def test_contexts_store_ordered_captures_and_summaries(self):
         with tempfile.TemporaryDirectory() as directory:
-            repos = build_sqlite_repositories(Store(Path(directory)))
+            repos = build_sqlite_repositories(SQLiteStorage(Path(directory)))
             plan = repos.plans.create("plan")
             saved = repos.plan_contexts.save_context_batch(
-                plan["plan_id"], plan["revision"], None, "demo.page", "page", "",
+                plan["plan_id"], plan["revision"], None, "fixture.page", "page", "",
                 [{"label": "capture", "capture": {"items": [{"kind": "text", "content": "x"}], "views": []}, "request": {}}],
             )
             group = repos.plan_contexts.contexts(plan["plan_id"])[0]

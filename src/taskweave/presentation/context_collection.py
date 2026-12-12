@@ -353,7 +353,7 @@ class CollectionSession:
 
 def context_ai_items(entries, renderers=None):
     """Preserve group and capture order while keeping plugin items intact."""
-    groups=[{
+    return [{
         "context_id": group["context_id"], "provider_id": group["provider_id"],
         "name": group["name"], "context_notes": group.get("context_notes", ""),
         "order_index": group.get("order_index", order),
@@ -361,8 +361,3 @@ def context_ai_items(entries, renderers=None):
                      for index, capture in enumerate(group.get("captures", []))
                      if capture.get("items") or (capture.get("send_preview") and capture.get("views"))],
     } for order, group in enumerate(entries) if any(c.get("items") or (c.get("send_preview") and c.get("views")) for c in group.get("captures", []))]
-
-    if groups or not entries:
-        return groups
-    # In-memory callers may pass a newly collected response before refreshing summaries.
-    return [{**item,"context_name":group['name'],"context_notes":group.get('context_notes',''),"order_index":group.get('order_index',index)} for index,group in enumerate(entries) for item in (group.get('item') if isinstance(group.get('item'),list) else [group.get('item')]) if item]

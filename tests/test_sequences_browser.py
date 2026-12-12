@@ -20,9 +20,9 @@ class SequencesBrowserTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="taskweave-sequence-browser-") as temporary:
             with Application(temporary) as app:
                 for name in ("First", "Second", "Third"):
-                    task = app.repo.create_task(name, {"type": "object", "properties": {
+                    task = app.repositories.tasks.create_task(name, {"type": "object", "properties": {
                         "value": {"type": "integer"}}, "required": ["value"]})
-                    step = app.repo.save_step(task["task_id"], {
+                    step = app.repositories.steps.save_step(task["task_id"], {
                         "name": "Step", "step_content": "async def run(ctx, inputs):\n    return ctx.result(data={'value': inputs['value']})\n",
                         "input_schema": {"type": "object", "properties": {"value": {"type": "integer"}}, "required": ["value"]},
                         "bindings": {"value": {"ref": {"source": "task", "pointer": "/value"}}},

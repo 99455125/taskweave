@@ -25,7 +25,7 @@ ResultHandler的表声明不提供数据库版本或迁移链。宿主保留建�
 
 ## 实现约束
 
-宿主核心不安装插件的可选依赖；插件只导入SDK或声明依赖的普通插件库。结果引用、任务数据库和资源所有权仍由宿主管理。固定动作不得因插件声明了AI贡献而自动调用模型。外部动作的副作用状态和清理错误必须保留，不能吞掉异常伪装成功。
+宿主核心不安装插件的可选依赖；插件只导入SDK或声明依赖的普通插件库。结果引用、任务数据库和资源所有权仍由宿主管理。固定动作不得因插件声明了AI贡献而自动调用模型。对于能确认本次写入未生效的执行错误，动作可以抛出 `PluginError(code, message, effect_not_applied=True)`，宿主保留该动作开始前的副作用状态。请求结果不明时保持默认行为，由宿主保留待核对状态。外部动作的副作用状态和清理错误必须保留，不能吞掉异常伪装成功。
 
 新增插件需要注册与契约测试、module-map源码覆盖；涉及资源/进程/冻结包时另验证真实生命周期和包收集。具体包入口见[插件模块](../modules/plugins.md)。
 
@@ -71,4 +71,4 @@ Registry 校验声明并在 catalog.code_generators 暴露能力。宿主核对�
 
 ## 步骤结果素材
 
-可选异步 `result_artifacts(ctx, result)` 在业务返回值校验后、持久化前执行，返回 data 为 None 的 StepResult，仅追加 outputs 和 views，宿主保留原业务 data。`failure_results(ctx, error)` 可返回 ResultRequest 序列或仅含 outputs/views 的 StepResult；后者用于失败截图展示，诊断持久化不生成业务成功回执。插件负责有界采集和报告素材不可用；错误不能静默伪造成图片。Playwright 的具体范围见[插件说明](../../plugins/playwright/README.md)。
+可选异步 `result_artifacts(ctx, result)` 在业务返回值校验后、持久化前执行，返回 data 为 None 的 StepResult，仅追加 outputs 和 views，宿主保留原业务 data。`failure_results(ctx, error)` 可返回 ResultRequest 序列或仅含 outputs/views 的 StepResult；后者可声明诊断素材的展示，诊断持久化不生成业务成功回执。插件负责有界采集和报告素材不可用；错误不能静默伪造成图片。Playwright 的具体范围见[插件说明](../../plugins/playwright/README.md)。

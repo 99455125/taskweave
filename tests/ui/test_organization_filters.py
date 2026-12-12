@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 from taskweave.desktop.components.organization import CategoryManager
 from taskweave.desktop.pages.tasks import filter_tasks
-from taskweave.desktop.planning import filter_plans
+from taskweave.desktop.pages.planning import filter_plans
 
 
 class OrganizationFilterTests(unittest.TestCase):

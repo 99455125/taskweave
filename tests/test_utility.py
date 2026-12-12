@@ -8,7 +8,7 @@ from uuid import UUID
 
 from taskweave.application.service import Application
 from taskweave.core.validation import TaskError, validate
-from taskweave.infrastructure.storage import uid
+from taskweave.infrastructure.sqlite_storage import uid
 from taskweave.plugins.registry import Registry
 from taskweave_utility import UtilityPlugin
 
@@ -56,23 +56,23 @@ class UtilityTests(unittest.TestCase):
     def test_step_can_use_utility_actions_and_return_values(self):
         with tempfile.TemporaryDirectory() as home, Application(home) as app:
             app.configure_plugin('utility', True)
-            task_id = app.repo.create_task('编号与金额')['task_id']
+            task_id = app.repositories.tasks.create_task('编号与金额')['task_id']
             source = '''async def run(ctx, inputs):
     clock = await ctx.call("utility.now", {"timezone": "Asia/Shanghai"})
     amount = await ctx.call("utility.decimal", {"operation": "multiply", "left": "2.005", "right": "1", "scale": 2})
-    return ctx.result(data={"contract_no": "hxy_auto_" + clock["compact"], "amount": amount["value"]})
+    return ctx.result(data={"item_id": "item_" + clock["compact"], "amount": amount["value"]})
 '''
-            step = app.repo.save_step(task_id, {
+            step = app.repositories.steps.save_step(task_id, {
                 'step_content': source,
                 'capabilities': ['utility.now', 'utility.decimal'],
                 'plugin_requirements': {'utility': '0.1.0'},
                 'output_schema': {'type': 'object', 'properties': {
-                    'contract_no': {'type': 'string'}, 'amount': {'type': 'string'},
-                }, 'required': ['contract_no', 'amount']},
+                    'item_id': {'type': 'string'}, 'amount': {'type': 'string'},
+                }, 'required': ['item_id', 'amount']},
             })
             run = app.trial_step(step['step_id'], {}, uid())
             finished = app.coordinator.wait(run['run_id'], timeout=10)
             self.assertEqual(finished['status'], 'SUCCEEDED', finished['attempts'])
-            data = app.repo.read_output(run['run_id'], step['step_id'])
-            self.assertRegex(data['contract_no'], r'^hxy_auto_\d{14}$')
+            data = app.repositories.results.read_output(run['run_id'], step['step_id'])
+            self.assertRegex(data['item_id'], r'^item_\d{14}$')
             self.assertEqual(data['amount'], '2.01')

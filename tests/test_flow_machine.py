@@ -20,8 +20,8 @@ def literal(value):
 class FlowMachineTests(unittest.TestCase):
     def test_empty_nested_loops_yield_bounded_control_batches(self):
         from taskweave.core.flow_machine import CONTROL_BATCH_SIZE, next_action
-        flow = {"version": 2, "root": sequence({"id": "outer", "kind": "foreach",
-            "items": literal(list(range(30))), "body": sequence({"id": "inner", "kind": "foreach",
+        flow = {"version": 2, "root": sequence({"id": "outer", "kind": "foreach", "name": "列表遍历",
+            "items": literal(list(range(30))), "body": sequence({"id": "inner", "kind": "foreach", "name": "列表遍历",
                 "items": literal(list(range(30))), "body": sequence(node_id="empty")}, node_id="outer_body")})}
         cursor = None
         batches = 0
@@ -38,7 +38,7 @@ class FlowMachineTests(unittest.TestCase):
 
     def test_control_visit_budget_stops_actionless_flow(self):
         from taskweave.core.flow_machine import FlowDecisionError, MAX_CONTROL_VISITS, next_action
-        flow = {"version": 2, "root": sequence({"id": "each", "kind": "foreach",
+        flow = {"version": 2, "root": sequence({"id": "each", "kind": "foreach", "name": "列表遍历",
             "items": literal([1]), "body": sequence(node_id="empty")})}
         cursor = {"frames": [{"node_id": "root", "kind": "sequence", "path": "/root", "index": 0}],
                   "pending": None, "actions": 0, "control_visits": MAX_CONTROL_VISITS}
@@ -60,26 +60,27 @@ class FlowMachineTests(unittest.TestCase):
                 return actions, decisions
             pending = transition["action"]
             actions.append((pending["step_id"], pending["execution_path"]))
-            advanced = advance_after_action(flow, cursor, attempt_id=f"attempt-{len(actions)}")
+            advanced = advance_after_action(flow, cursor, attempt_id=f"attempt-{len(actions)}",
+                                            execution_path=pending["execution_path"])
             decisions.extend(advanced["instances"])
             cursor = advanced["cursor"]
         self.fail("flow did not finish")
 
     def test_if_runs_selected_branch_then_joins(self):
         flow = {"version": 2, "root": sequence(
-            {"id": "choose", "kind": "if", "condition": {"op": "eq", "left": literal(1), "right": literal(1)},
-             "then": sequence(action("yes"), node_id="then"),
-             "else": sequence(action("no"), node_id="else")},
+            {"id": "choose", "kind": "if", "name": "条件分支", "cases": [{"id": "then", "name": "分支 1", "condition": {"op": "eq", "left": literal(1), "right": literal(1)},
+             "body": sequence(action("yes"), node_id="then")}],
+             "default": {"id": "else", "name": "否则", "body": sequence(action("no"), node_id="else")}},
             action("join"),
         )}
         actions, decisions = self.drive(flow)
         self.assertEqual([step for step, _ in actions], ["yes", "join"])
-        self.assertEqual(next(item["payload"]["selected"] for item in decisions if item["node_id"] == "choose"), "then")
+        self.assertEqual(next(item["payload"]["selected"] for item in decisions if item["node_id"] == "choose"), ["then"])
 
     def test_foreach_repeats_same_action_with_distinct_paths_and_empty_skips(self):
         def flow(items):
             return {"version": 2, "root": sequence(
-                {"id": "each", "kind": "foreach", "items": literal(items), "max_items": 4,
+                {"id": "each", "kind": "foreach", "name": "列表遍历", "items": literal(items), "max_items": 4,
                  "body": sequence(action("visit"), node_id="body")},
                 action("after"),
             )}
@@ -92,7 +93,7 @@ class FlowMachineTests(unittest.TestCase):
         self.assertEqual([step for step, _ in empty], ["after"])
 
     def test_while_can_run_zero_times_and_until_runs_at_least_once(self):
-        base = {"id": "repeat", "kind": "loop", "condition": {"op": "eq", "left": literal(False), "right": literal(True)},
+        base = {"id": "repeat", "kind": "loop", "name": "条件循环", "condition": {"op": "eq", "left": literal(False), "right": literal(True)},
                 "state_initial": {}, "state_update": {}, "max_iterations": 2,
                 "body": sequence(action("tick"), node_id="body")}
         zero, _ = self.drive({"version": 2, "root": sequence({**base, "mode": "while"}, action("after"))})
@@ -103,7 +104,7 @@ class FlowMachineTests(unittest.TestCase):
 
     def test_foreach_rejects_oversized_list_before_first_action(self):
         flow = {"version": 2, "root": sequence({
-            "id": "each", "kind": "foreach", "items": literal([1, 2, 3]), "max_items": 2,
+            "id": "each", "kind": "foreach", "name": "列表遍历", "items": literal([1, 2, 3]), "max_items": 2,
             "body": sequence(action("visit"), node_id="body"),
         })}
         with self.assertRaises(TaskError) as error:
@@ -113,7 +114,7 @@ class FlowMachineTests(unittest.TestCase):
     def test_loop_state_updates_and_nested_paths(self):
         state = {"ref": {"source": "loop", "node_id": "repeat", "field": "state", "pointer": "/count"}}
         flow = {"version": 2, "root": sequence({
-            "id": "repeat", "kind": "loop", "mode": "while", "max_iterations": 4,
+            "id": "repeat", "kind": "loop", "name": "条件循环", "mode": "while", "max_iterations": 4,
             "state_initial": {"count": literal(0)},
             "state_update": {"count": {"ref": {"source": "step", "step_id": "tick", "output": "value"}}},
             "condition": {"op": "lt", "left": state, "right": literal(2)},
@@ -133,9 +134,9 @@ class FlowMachineTests(unittest.TestCase):
         self.assertNotEqual(actions[0][1], actions[1][1])
 
     def test_nested_foreach_keeps_both_iteration_coordinates(self):
-        inner = {"id": "inner", "kind": "foreach", "items": literal(["x", "y"]),
+        inner = {"id": "inner", "kind": "foreach", "name": "列表遍历", "items": literal(["x", "y"]),
                  "body": sequence(action("visit"), node_id="inner_body")}
-        outer = {"id": "outer", "kind": "foreach", "items": literal([1, 2]),
+        outer = {"id": "outer", "kind": "foreach", "name": "列表遍历", "items": literal([1, 2]),
                  "body": sequence(inner, node_id="outer_body")}
         actions, _ = self.drive({"version": 2, "root": sequence(outer)})
         self.assertEqual(len(actions), 4)
@@ -145,13 +146,13 @@ class FlowMachineTests(unittest.TestCase):
 
     def test_aggregate_nested_outputs_and_skipped_branch_placeholders(self):
         from taskweave.core.flow_values import aggregate_output
-        inner = {"id": "inner", "kind": "foreach", "items": literal([0, 1]),
-                 "body": sequence({"id": "choice", "kind": "if",
-                                   "condition": {"op": "eq", "left": {"ref": {"source": "loop", "node_id": "inner", "field": "index"}},
+        inner = {"id": "inner", "kind": "foreach", "name": "列表遍历", "items": literal([0, 1]),
+                 "body": sequence({"id": "choice", "kind": "if", "name": "条件分支",
+                                   "cases": [{"id": "then", "name": "分支 1", "condition": {"op": "eq", "left": {"ref": {"source": "loop", "node_id": "inner", "field": "index"}},
                                                  "right": literal(0)},
-                                   "then": sequence(action("visit"), node_id="yes"),
-                                   "else": sequence(node_id="no")}, node_id="inner_body")}
-        outer = {"id": "outer", "kind": "foreach", "items": literal([0, 1]),
+                                   "body": sequence(action("visit"), node_id="yes")}],
+                                   "default": {"id": "else", "name": "否则", "body": sequence(node_id="no")}}, node_id="inner_body")}
+        outer = {"id": "outer", "kind": "foreach", "name": "列表遍历", "items": literal([0, 1]),
                  "body": sequence(inner, node_id="outer_body")}
         flow = {"version": 2, "root": sequence(outer)}
 
@@ -170,7 +171,7 @@ class FlowMachineTests(unittest.TestCase):
 
     def test_aggregate_empty_loop_is_empty_list(self):
         from taskweave.core.flow_values import aggregate_output
-        flow = {"version": 2, "root": sequence({"id": "each", "kind": "foreach", "items": literal([]),
+        flow = {"version": 2, "root": sequence({"id": "each", "kind": "foreach", "name": "列表遍历", "items": literal([]),
                                                   "body": sequence(action("visit"), node_id="body")})}
         _, visits = self.drive(flow)
         self.assertEqual(aggregate_output(flow, visits, "visit", "data", lambda *_: self.fail("unexpected read")), [])

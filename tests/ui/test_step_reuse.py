@@ -74,7 +74,7 @@ class StepReuseUITests(CoreFixture):
     def cross_source(self):
         upstream = self.source
         self.source = self.step(self.task_id, bindings={'value': {'ref': {'source': 'step', 'step_id': upstream['step_id'], 'pointer': '/value'}}})
-        target = self.app.repo.create_task('Destination')['task_id']
+        target = self.app.repositories.tasks.create_task('Destination')['task_id']
         target_step = self.step(target)
         return target, target_step
 
@@ -132,7 +132,7 @@ class StepReuseUITests(CoreFixture):
         self.scenario(run)
 
     def test_late_source_response_cannot_replace_new_selection(self):
-        other = self.app.repo.create_task('Other')['task_id']
+        other = self.app.repositories.tasks.create_task('Other')['task_id']
         latest = self.step(other, bindings={'value': {'literal': 'latest'}})
         async def run():
             dialog = await self.open()
@@ -222,8 +222,8 @@ class StepReuseUITests(CoreFixture):
         def body(identity, step):
             return {'id': identity, 'kind': 'sequence', 'children': [action(step)]}
         flow = {'version': 2, 'root': {'id': 'root', 'kind': 'sequence', 'children': [action(before),
-            {'id': 'branch', 'kind': 'if', 'cases': [{'id': 'match', 'condition': {'op': 'exists', 'value': {'literal': True}},
-             'body': body('yes', local)}], 'default': {'id': 'default', 'body': body('no', sibling)}}, action(after)]}}
+            {'id': 'branch', 'kind': 'if', 'name': '条件分支', 'cases': [{'id': 'match', 'name': '分支 1', 'condition': {'op': 'exists', 'value': {'literal': True}},
+             'body': body('yes', local)}], 'default': {'id': 'default', 'name': '否则', 'body': body('no', sibling)}}, action(after)]}}
         self.app.tasks.save_flow(target, flow, self.app.tasks.describe_flow(target)['definition_hash'])
         async def run():
             dialog = await show_step_reuse(self.controller, task_id=target, parent_id='yes', index=1,

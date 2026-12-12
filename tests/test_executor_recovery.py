@@ -3,7 +3,7 @@ from contextlib import closing
 from pathlib import Path
 import sqlite3
 from taskweave.application.service import Application
-from taskweave.infrastructure.storage import uid
+from taskweave.infrastructure.sqlite_storage import uid
 from tests._runtime_fixture import RuntimeFixture
 
 class ExecutorRecoveryTests(RuntimeFixture):
@@ -15,7 +15,7 @@ class ExecutorRecoveryTests(RuntimeFixture):
             with db:
                 db.execute("INSERT INTO runtime_lease VALUES(1,?,?,?)", (run['run_id'],'dead-owner','2020-01-01'))
         self.app = Application(self.temp.name)
-        self.assertFalse(self.app.repo.query('SELECT * FROM runtime_lease'))
-        self.assertEqual(self.app.repo.run(run['run_id'])['status'],'READY')
+        self.assertFalse(self.app.storage.query('SELECT * FROM runtime_lease'))
+        self.assertEqual(self.app.repositories.runs.run(run['run_id'])['status'],'READY')
         trial = self.app.trial_step(step['step_id'],{},uid())
         self.assertEqual(self.app.coordinator.wait(trial['run_id'])['status'],'SUCCEEDED')

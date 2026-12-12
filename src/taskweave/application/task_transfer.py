@@ -56,7 +56,6 @@ def export_task(tasks, steps_repository, step_contexts, task_id):
     }
     flow = tasks.flow(task_id)
     result["flow"] = remap_step_ids(flow, keys)
-    result["flow_validation_state"] = task["flow_validation_state"]
     return result
 
 
@@ -64,7 +63,7 @@ def validate_task_package(registry, authoring, package, *, expected_origin=None)
     """Validate and normalize a package without writing or executing anything."""
     if not isinstance(package, dict) or package.get("format") != FORMAT:
         raise TaskError("TASK_PACKAGE_INVALID", f"需要 {FORMAT} 任务 JSON")
-    expected_keys = {"format", "origin", "task", "steps", "flow", "flow_validation_state"}
+    expected_keys = {"format", "origin", "task", "steps", "flow"}
     if set(package) not in (expected_keys, expected_keys | {"contexts"}):
         raise TaskError("TASK_PACKAGE_INVALID", "任务包顶层字段无效")
     if package.get('contexts') and package.get('origin') != 'task_export':
@@ -131,8 +130,6 @@ def validate_task_package(registry, authoring, package, *, expected_origin=None)
         })
         preceding.add(entry["key"])
     normalized_contexts=[]
-    if origin == "ai_generated" and package["flow_validation_state"] != "DRAFT":
-        raise TaskError("TASK_PACKAGE_INVALID", "AI 生成流程只能为 DRAFT")
     try:
         normalized_flow = normalize_flow(package["flow"], [{"step_id": entry["key"], "bindings": entry["document"]["bindings"]} for entry in normalized])
     except TaskError as exc:
@@ -162,7 +159,6 @@ def validate_task_package(registry, authoring, package, *, expected_origin=None)
     if 'contexts' in package:
         result['contexts'] = normalized_contexts
     result['flow'] = normalized_flow
-    result['flow_validation_state'] = package['flow_validation_state']
     return result
 
 
@@ -186,8 +182,6 @@ def import_task(tasks, steps_repository, step_contexts, uow, registry, authoring
             step_ids={entry['key']:saved['step_id'] for entry,saved in saved_steps}
             flow = remap_step_ids(checked['flow'], step_ids)
             tasks.save_flow(created['task_id'], flow, tasks.definition_hash(created['task_id']))
-            if checked['flow_validation_state'] == 'VALIDATED':
-                tasks.confirm_flow(created['task_id'], tasks.definition_hash(created['task_id']))
             for group in checked.get('contexts',[]):
                 target_step=step_ids[group['step_key']]
                 saved_group=step_contexts.create_step_context_group(target_step,group['provider_id'],group['name'],group['context_notes'])

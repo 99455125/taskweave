@@ -12,7 +12,7 @@ class StepDerivationTests(CoreFixture):
         self.source = self.step(self.task_id, input_schema={'type': 'object', 'properties': {'value': {'type': 'string'}}},
                                 bindings={'value': {'literal': 'shared'}})
         self.groups = self.app.contexts.contexts
-        self.group = self.groups.create_step_context_group(self.source['step_id'], 'demo.context', 'original')
+        self.group = self.groups.create_step_context_group(self.source['step_id'], 'fixture.context', 'original')
         self.capture = self.groups.append_step_context_capture(self.group['context_id'],
             {'items': [{'kind': 'text', 'content': 'source'}], 'views': [], 'operation_notes': 'notes', 'send_preview': False},
             request={'scope': 'selected'}, label='material', source_session_id='recording-session')
@@ -92,7 +92,7 @@ class StepDerivationTests(CoreFixture):
         self.assertEqual(self.app.tasks.describe_flow(self.task_id), before)
 
     def test_copy_preserves_empty_context_group_notes(self):
-        empty = self.groups.create_step_context_group(self.source['step_id'], 'demo.context', 'Notes', 'Still useful')
+        empty = self.groups.create_step_context_group(self.source['step_id'], 'fixture.context', 'Notes', 'Still useful')
         params = self.params()
         params['context_revisions'][empty['context_id']] = empty['revision']
         copied = self.app.dispatch('step.copy', params)

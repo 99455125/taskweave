@@ -43,7 +43,7 @@ class RepositoryWiringTests(unittest.TestCase):
         task = repos.tasks.create_task("task")
         step = repos.steps.save_step(task["task_id"], {"step_content": STEP})
         repos.step_contexts.save_step_context_batch(
-            step["step_id"], None, None, "demo.page", "page", "notes",
+            step["step_id"], None, None, "fixture.page", "page", "notes",
             [{"label": "one", "capture": {"items": [{"kind": "text", "content": "x"}], "views": []}}],
         )
         task_copy = repos.tasks.copy_task(task["task_id"])
@@ -51,7 +51,7 @@ class RepositoryWiringTests(unittest.TestCase):
 
         plan = repos.plans.create("plan")
         saved = repos.plan_contexts.save_context_batch(
-            plan["plan_id"], plan["revision"], None, "demo.page", "page", "notes",
+            plan["plan_id"], plan["revision"], None, "fixture.page", "page", "notes",
             [{"label": "one", "capture": {"items": [{"kind": "text", "content": "x"}], "views": []}, "request": {}}],
         )
         plan_copy = repos.plans.copy(plan["plan_id"], saved["plan"]["revision"])

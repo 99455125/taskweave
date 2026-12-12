@@ -103,7 +103,7 @@ class AgentDiscovery:
                 for key in sorted(set(config) | set(secrets))]})
         if kind == "task":
             task = app.tasks.get(identity)
-            result = fields(task, ("task_id", "name", "description", "definition_hash", "flow_validation_state"))
+            result = fields(task, ("task_id", "name", "description", "definition_hash"))
             result["definition_hash"] = app.tasks.definition_hash(identity)
             try:
                 flow_details = app.tasks.describe_flow(identity)
@@ -112,9 +112,8 @@ class AgentDiscovery:
                     raise
                 # A draft may contain loop bindings before its control tree is saved.
                 # Keep its baseline available so the author can repair that draft.
-                flow_details = {"flow": json.loads(task["graph_json"]), "confirmed": False}
+                flow_details = {"flow": json.loads(task["graph_json"])}
                 result["flow_diagnostics"] = [exc.document()]
-            result["flow_confirmed"] = flow_details["confirmed"]
             if "summary" in sections:
                 result["steps"] = [fields(row, ("step_id", "name", "step_description", "validation_state", "content_hash"))
                                    for row in app.steps.list(identity)]

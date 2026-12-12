@@ -1,4 +1,4 @@
-"""SQLite infrastructure runs without loading domain or legacy adapters."""
+"""SQLite infrastructure runs without loading domain repositories or worker result storage."""
 
 import subprocess
 import sys
@@ -23,17 +23,15 @@ sys.meta_path.insert(0, BlockImports())
 
     def test_low_level_storage_initializes_without_domain_repositories(self):
         self.run_isolated(
-            ['taskweave.infrastructure.repositories', 'taskweave.infrastructure.repository',
-             'taskweave.infrastructure.storage', 'taskweave.infrastructure.plan_repository'],
+            ['taskweave.infrastructure.repositories', 'taskweave.infrastructure.storage'],
             '''
             from taskweave.infrastructure.sqlite_storage import SQLiteStorage, connect, initialize
             with tempfile.TemporaryDirectory() as home:
                 store = SQLiteStorage(home)
-                assert store.query('PRAGMA user_version', one=True)['user_version'] == 0
                 path = store.task_path('00000000-0000-0000-0000-000000000001')
                 initialize(path, 'task-data')
                 with connect(path) as db:
-                    assert db.execute('PRAGMA user_version').fetchone()[0] == 0
+                    assert db.execute('SELECT COUNT(*) FROM result_receipts').fetchone()[0] == 0
                 try:
                     with store.transaction():
                         store.execute("INSERT INTO environments(environment_id,name) VALUES('test', 'rollback')")
@@ -44,10 +42,9 @@ sys.meta_path.insert(0, BlockImports())
             ''',
         )
 
-    def test_domain_composition_operates_without_legacy_facades(self):
+    def test_domain_composition_operates_without_worker_result_storage(self):
         self.run_isolated(
-            ['taskweave.infrastructure.storage', 'taskweave.infrastructure.repository',
-             'taskweave.infrastructure.plan_repository'],
+            ['taskweave.infrastructure.storage'],
             '''
             from taskweave.infrastructure.repositories import build_sqlite_repositories
             from taskweave.infrastructure.sqlite_storage import SQLiteStorage

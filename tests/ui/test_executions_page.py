@@ -10,6 +10,62 @@ from taskweave.desktop.state import ExecutionPageState
 
 
 class ExecutionsPageTests(unittest.TestCase):
+    def test_filters_refresh_existing_hosts_and_clear_once_without_new_timers(self):
+        from nicegui import background_tasks, core, ui
+        from nicegui.client import Client
+        from nicegui.page import page as page_route
+        from taskweave.desktop.components.execution_details import ExecutionDetails
+
+        client = Client(page_route('/execution-filter-mounts'))
+        calls, callbacks = [], {}
+        async def call(operation, **params):
+            calls.append(operation)
+            return {'task.list': [], 'sequence.list': [], 'run.list': [],
+                    'sequence.run.list': [], 'environment.list': []}[operation]
+        def button(title, callback, **kwargs):
+            callbacks[title] = callback
+            return ui.button(title, on_click=callback)
+        async def drain(previous):
+            while pending := set(background_tasks.running_tasks) - previous:
+                await asyncio.gather(*pending)
+        async def scenario():
+            previous = set(background_tasks.running_tasks)
+            with client, patch.object(core, 'loop', asyncio.get_running_loop()):
+                subscribe = MagicMock(return_value=MagicMock())
+                controller, state = SimpleNamespace(call=call, watch_run_changes=subscribe), ExecutionPageState()
+                details = ExecutionDetails(controller, state, button, lambda: 'executions', lambda: 1,
+                                           *[AsyncMock() for _ in range(6)])
+                runs = RunPage(controller, state, button, AsyncMock(), AsyncMock(), AsyncMock(),
+                               details, lambda: 'executions', lambda: 1)
+                screen = ExecutionsPage(controller, state, button, runs.render, refresh_runs=lambda: details.refresh(changes=frozenset()))
+                try:
+                    await screen.render()
+                    host = state.execution_rows
+                    toolbar = next(el for el in client.elements.values() if 'tw-executions-toolbar' in el.classes)
+                    subscribe.assert_called_once()
+                    search = next(el for el in client.elements.values() if isinstance(el, ui.input))
+                    status = next(el for el in client.elements.values() if el._props.get('label') == '状态筛选')
+                    search.set_value('needle')
+                    await drain(previous)
+                    status.set_value(['FAILED'])
+                    await drain(previous)
+                    self.assertIs(state.execution_rows, host)
+                    subscribe.assert_called_once()
+                    self.assertEqual([el for el in client.elements.values() if 'tw-executions-toolbar' in el.classes], [toolbar])
+                    count = calls.count('run.list')
+                    await callbacks['清除筛选']()
+                    await drain(previous)
+                    self.assertEqual(calls.count('run.list'), count)
+                    self.assertEqual(state.search_query, '')
+                    self.assertEqual(state.statuses, [])
+                    subscribe.assert_called_once()
+                finally:
+                    details.dispose()
+        try:
+            asyncio.run(scenario())
+        finally:
+            client.delete()
+
     def test_create_controlled_flow_starts_whole_flow_without_linear_step_override(self):
         from nicegui import ui
         from nicegui.client import Client
@@ -22,7 +78,7 @@ class ExecutionsPageTests(unittest.TestCase):
             if operation == 'task.list': return [{'task_id': 'task', 'name': 'Loop task'}]
             if operation == 'step.list': return [{'step_id': 'step', 'name': 'First', 'validation_state': 'VALIDATED'}]
             if operation == 'task.flow.get': return {'version': 2, 'root': {'id': 'root', 'kind': 'sequence', 'children': [
-                {'id': 'each', 'kind': 'foreach', 'items': {'literal': [1, 2]},
+                {'id': 'each', 'kind': 'foreach', 'name': '列表遍历', 'items': {'literal': [1, 2]},
                  'body': {'id': 'body', 'kind': 'sequence', 'children': [{'id': 'step', 'kind': 'action', 'step_id': 'step'}]}}]}}
             if operation == 'task.get': return {'input_schema_json': '{"type":"object"}'}
             if operation == 'environment.list': return []
@@ -187,7 +243,9 @@ class ExecutionsPageTests(unittest.TestCase):
                 await page.open_create('task-1')
                 dialog = next(el for el in client.elements.values() if isinstance(el, ui.dialog) and el.value)
                 start = next(el for el in dialog.descendants() if el._props.get('label') == '开始步骤')
-                await start._change_handlers[-1](SimpleNamespace(value='step-2'))
+                mode = next(el for el in dialog.descendants() if isinstance(el, ui.checkbox) and el.text == '单步模式')
+                self.assertFalse(mode.value)
+                start.set_value('step-2')
                 await callbacks['创建并执行']()
                 self.assertEqual(calls[-2], ('run.create', {'task_id': 'task-1', 'inputs': {},
                     'step_inputs': {}, 'environment_id': None, 'defer_inputs': True}))
@@ -214,9 +272,10 @@ class ExecutionsPageTests(unittest.TestCase):
             status_filter.classes.return_value = status_filter
             task_filter.value = ["stale-control-value"]
             status_filter.value = ["stale-control-value"]
+            task_filter.is_deleted = status_filter.is_deleted = False
             fake_ui = MagicMock()
             fake_ui.select.side_effect = [task_filter, status_filter]
-            page = ExecutionsPage(controller, state, MagicMock(), refresh)
+            page = ExecutionsPage(controller, state, MagicMock(), refresh, refresh_runs=refresh)
 
             with patch("taskweave.desktop.pages.executions.ui", fake_ui):
                 await page.render()

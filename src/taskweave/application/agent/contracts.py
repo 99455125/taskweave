@@ -31,7 +31,7 @@ PURPOSE_OPERATIONS = {
         plan.context.save_batch plan.context.update plan.context.reorder
         plan.context.delete""".split()),
     "execute": frozenset("""step.trial step.trial.flow step.confirm step.confirm.manual
-        task.flow.confirm run.create run.start run.inputs run.restart run.control
+        run.create run.start run.inputs run.restart run.control
         run.reconcile instance.end sequence.start sequence.run.inputs
         sequence.run.retry sequence.run.reconcile sequence.pause sequence.cancel
         sequence.continue""".split()),

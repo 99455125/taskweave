@@ -57,6 +57,7 @@ class ExecutionPaths:
         self.step_marks = {}
         self.errors = {}
         self.scopes = {}
+        self.call_labels = {}
         self.scope = scope
         self._linear = is_linear_flow(flow)
         self._attempts = defaultdict(list)
@@ -103,13 +104,13 @@ class ExecutionPaths:
         return ({**row, **failure} if failure is not None else row,
                 payload if payload is not None else json.loads(row.get('payload_json') or '{}'))
 
-    def _walk(self, node, path, inherited='pending', *, entered=False, finished=False, rounds=()):
+    def _walk(self, node, path, inherited='pending', *, entered=False, finished=False, rounds=(), labels=()):
         kind, nid = node['kind'], node['id']
         suppressed = inherited in {'skipped', 'not-entered'}
         row, payload = self._record(path)
         reached, completed = False, False
         if kind == 'sequence':
-            children = [self._walk(child, path + '/' + _part(child['id']), inherited, rounds=rounds)
+            children = [self._walk(child, path + '/' + _part(child['id']), inherited, rounds=rounds, labels=labels)
                         for child in node['children']]
             reached = not suppressed and (entered or any(item[0] for item in children))
             completed = not suppressed and (finished or bool(children) and all(item[1] for item in children))
@@ -126,6 +127,8 @@ class ExecutionPaths:
             if not suppressed and not attempts and self._linear:
                 attempts = self._step_attempts[node['step_id']]
             self._visible_attempts[node['step_id']].extend(attempts)
+            if not suppressed and (row or attempts):
+                self.call_labels[path] = ' / '.join(labels) or '主流程'
             reached = not suppressed and bool(row or attempts)
             completed = reached and (attempts[-1]['status'] == 'SUCCEEDED' if attempts
                                      else row['status'] == 'SUCCEEDED')
@@ -136,13 +139,14 @@ class ExecutionPaths:
             if selected is not None and (not isinstance(selected, list) or
                                          any(not isinstance(identity, str) for identity in selected)):
                 raise TaskError('FLOW_INVALID', '分支执行记录必须使用分支标识列表')
+            branch_names = {record['id']: record.get('name', record['id']) for record in (*node['cases'], node['default'])}
             for side, branch in conditional_branches(node):
                 state = (inherited if suppressed else 'pending' if selected is None
                          else 'taken' if side in selected else 'skipped')
                 done = completed and state == 'taken'
                 _, branch_done = self._walk(branch, path + '/' + _part(side) + '/' + _part(branch['id']),
                            state if state != 'taken' else 'pending', entered=state == 'taken',
-                           finished=done, rounds=rounds)
+                           finished=done, rounds=rounds, labels=(*labels, branch_names[side]))
                 self.branches[branch['id']].add(state, branch_done)
         else:  # foreach / loop
             reached = not suppressed and row is not None
@@ -158,12 +162,13 @@ class ExecutionPaths:
                 self._walk(node['body'], path + '/unentered/' + _part(node['body']['id']), state, rounds=rounds)
             for index in indices:
                 prefix = f'{path}/{index}'
-                labels = (*rounds, f'{caption} · 第 {index + 1} 轮')
-                self.scopes[prefix] = ' / '.join(labels)
+                round_labels = (*rounds, f'{caption} · 第 {index + 1} 轮')
+                self.scopes[prefix] = ' / '.join(round_labels)
                 iteration, _ = self._record(prefix)
                 done = iteration is not None and iteration['status'] == 'SUCCEEDED'
                 self._walk(node['body'], prefix + '/' + _part(node['body']['id']), inherited,
-                           entered=not suppressed, finished=done, rounds=labels)
+                           entered=not suppressed, finished=done, rounds=round_labels,
+                           labels=(*labels, f"{node.get('name', caption)} · 第 {index + 1} 轮"))
             # A return is traversed only once a later round has actually been entered.
             all_indices = [int(part) for part in self._children.get(path, ()) if part.isdigit()]
             returned = not suppressed and any(i > 0 for i in all_indices)

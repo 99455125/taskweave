@@ -4,7 +4,7 @@ from pathlib import Path
 import tempfile
 import unittest
 from taskweave.application.service import Application
-from taskweave.infrastructure.storage import uid
+from taskweave.infrastructure.sqlite_storage import uid
 
 SOURCE = "async def run(ctx, inputs):\n    return ctx.result(data=inputs)\n"
 
@@ -16,7 +16,7 @@ class ScriptedModel:
     def capabilities(self):
         return {"tools": True, "images": False}
 
-    async def complete(self, messages, tool_specs, response_contract):
+    async def complete(self, messages, tool_specs, response_contract, *, request_limit_bytes=None):
         self.messages.append(json.loads(json.dumps(messages)))
         return next(self.replies)
 
@@ -25,17 +25,17 @@ class CoreFixture(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix="taskweave-test-")
         self.home = Path(self.tmp.name)
-        self.app = Application(self.home, registry_factory="taskweave.plugins.demo:build_registry")
+        self.app = Application(self.home, registry_factory="tests._plugin_fixture:build_registry")
 
     def tearDown(self):
         self.app.close()
         self.tmp.cleanup()
 
     def task(self):
-        return self.app.repo.create_task("Test")["task_id"]
+        return self.app.repositories.tasks.create_task("Test")["task_id"]
 
     def step(self, task, source=SOURCE, bindings=None, capabilities=None, **extra):
-        return self.app.repo.save_step(
+        return self.app.repositories.steps.save_step(
             task,
             {
                 "name": "Step",

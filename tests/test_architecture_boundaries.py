@@ -19,8 +19,11 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class ArchitectureBoundaryTests(unittest.TestCase):
     def test_coordinator_and_pool_do_not_issue_persistence_sql(self):
-        tree = ast.parse((ROOT / "src/taskweave/infrastructure/runtime.py").read_text(encoding="utf-8"))
-        self.assertEqual(runtime_boundary_violations(tree), [])
+        root = ROOT / "src/taskweave/infrastructure"
+        for name in ("run_coordinator.py", "coordinator_pool.py", "worker_transport.py"):
+            with self.subTest(module=name):
+                tree = ast.parse((root / name).read_text(encoding="utf-8"))
+                self.assertEqual(runtime_boundary_violations(tree), [])
 
     def test_desktop_controller_uses_application_queries_not_repository_facade(self):
         tree = ast.parse((ROOT / "src/taskweave/desktop/controller.py").read_text(encoding="utf-8"))
@@ -110,8 +113,8 @@ class ArchitectureBoundaryTests(unittest.TestCase):
         from types import SimpleNamespace
         with tempfile.TemporaryDirectory() as home, Application(home) as app:
             plan = app.planning.create(name="root boundary")
-            reader = SimpleNamespace(get=app.repo.repositories.plans.get)
-            sessions = ContextSessions(app.registry, app.repo.repositories.environments, reader, Path(home) / "explicit-plans")
+            reader = SimpleNamespace(get=app.repositories.plans.get)
+            sessions = ContextSessions(app.registry, app.repositories.environments, reader, Path(home) / "explicit-plans")
             session = sessions._session(plan)
             self.assertEqual(session.root, Path(home) / "explicit-plans" / plan["plan_id"])
             session.busy.release()
@@ -121,13 +124,13 @@ class ArchitectureBoundaryTests(unittest.TestCase):
         import json
         import tempfile
         with tempfile.TemporaryDirectory() as home, Application(home) as app:
-            task = app.repo.create_task("private inputs", {"type": "object", "properties": {"secret": {"type": "string"}}})["task_id"]
-            step = app.repo.save_step(task, {"input_schema": {"type": "object", "properties": {"count": {"type": "integer"}}}, "step_content": "async def run(ctx, inputs):\n    return ctx.result(data=inputs)"})
+            task = app.repositories.tasks.create_task("private inputs", {"type": "object", "properties": {"secret": {"type": "string"}}})["task_id"]
+            step = app.repositories.steps.save_step(task, {"input_schema": {"type": "object", "properties": {"count": {"type": "integer"}}}, "step_content": "async def run(ctx, inputs):\n    return ctx.result(data=inputs)"})
             app.confirm_step_manual(step["step_id"], step["content_hash"])
-            run = app.repo.create_run(task, {"secret": "private-value"}, app.registry.versions, step_inputs={step["step_id"]: {"count": 7}})
+            run = app.repositories.runs.create_run(task, {"secret": "private-value"}, app.registry.versions, step_inputs={step["step_id"]: {"count": 7}})
             request = json.loads(run["request_json"])
             request["waiting_input"] = {"scope": "task", "values": {"secret": "waiting-private"}}
-            app.repo.repositories.runs.update_run_request(run["run_id"], json.dumps(request))
+            app.repositories.runs.update_run_request(run["run_id"], json.dumps(request))
             public = app.dispatch("run.get", {"run_id": run["run_id"]})
             self.assertNotIn("inputs_json", public)
             returned = json.loads(public["request_json"])
@@ -139,10 +142,10 @@ class ArchitectureBoundaryTests(unittest.TestCase):
         import tempfile
         from taskweave.desktop.controller import DesktopController
         with tempfile.TemporaryDirectory() as home, Application(home) as app:
-            task = app.repo.create_task("private inputs", {"type": "object", "properties": {"token": {"type": "string"}}})["task_id"]
-            step = app.repo.save_step(task, {"step_content": "async def run(ctx, inputs):\n    return ctx.result(data=inputs)"})
+            task = app.repositories.tasks.create_task("private inputs", {"type": "object", "properties": {"token": {"type": "string"}}})["task_id"]
+            step = app.repositories.steps.save_step(task, {"step_content": "async def run(ctx, inputs):\n    return ctx.result(data=inputs)"})
             app.confirm_step_manual(step["step_id"], step["content_hash"])
-            run = app.repo.create_run(task, {"token": "private-value"}, app.registry.versions)
+            run = app.repositories.runs.create_run(task, {"token": "private-value"}, app.registry.versions)
             controller = DesktopController(app)
             self.assertEqual(asyncio.run(controller.execution_inputs(run["run_id"]))["task"], {"token": "private-value"})
             self.assertEqual(asyncio.run(controller.run_request(run["run_id"]))["initial_inputs"], {"token": "private-value"})

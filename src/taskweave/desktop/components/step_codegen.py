@@ -7,7 +7,8 @@ from taskweave.core.validation import TaskError
 
 class StepCodeGenerator:
     def __init__(self, flow, controller, host, preview_host, code_control, *, step_id,
-                 document, current, changed, show_contexts):
+                 document, current, changed, show_contexts, flush):
+        self.flush = flush
         self.flow,self.controller,self.host=flow,controller,host
         self.preview_host,self.code=preview_host,code_control
         self.step_id,self.document,self.current=step_id,document,current
@@ -15,8 +16,14 @@ class StepCodeGenerator:
         self.error='';self.previewing=False;self.refreshing=False
         ui.add_css('.tw-local-codegen pre, .tw-codegen-full-preview pre { white-space:pre-wrap; overflow-wrap:anywhere; }')
 
+    async def current_document(self):
+        await self.flush()
+        if not self.current():
+            raise TaskError('EDITOR_CHANGED', '步骤已切换，请重新打开代码生成。')
+        return self.document()
+
     async def open(self):
-        if await self.flow.load(self.step_id,self.document()) and self.current():
+        if await self.flow.load(self.step_id,await self.current_document()) and self.current():
             self.hide_preview()
             self.render()
 
@@ -26,7 +33,7 @@ class StepCodeGenerator:
         self.refreshing=True
         self.render()
         try:
-            if await self.flow.load(self.step_id,self.document()) and self.current():
+            if await self.flow.load(self.step_id,await self.current_document()) and self.current():
                 self.error=''
                 self.hide_preview()
                 ui.notify(f'上下文已刷新，可用录制 {len(self.flow.sources)} 条。')
@@ -39,7 +46,7 @@ class StepCodeGenerator:
     async def generate(self):
         self.error=''
         try:
-            accepted=await self.flow.generate(self.step_id,self.document())
+            accepted=await self.flow.generate(self.step_id,await self.current_document())
             if accepted and self.current():
                 self.hide_preview()
                 self.render()
@@ -55,6 +62,10 @@ class StepCodeGenerator:
             if not self.preview_host.is_deleted:self.preview_host.clear();self.preview_host.set_visibility(False)
             if not self.code.is_deleted:self.code.set_visibility(True)
 
+    async def open_preview(self):
+        await self.current_document()
+        self.preview()
+
     def preview(self):
         self.flow.check(self.document());self.preview_host.clear()
         with self.preview_host:
@@ -65,7 +76,7 @@ class StepCodeGenerator:
         self.code.set_visibility(False);self.preview_host.set_visibility(True);self.previewing=True
 
     async def apply(self,mode,*,confirmed=False):
-        doc=self.document();self.flow.check(doc)
+        doc=await self.current_document();self.flow.check(doc)
         if mode=='replace' and not confirmed:
             with ui.dialog() as dialog,ui.card().classes('tw-confirm-dialog w-full max-w-5xl'):
                 ui.label('替换步骤代码').classes('text-lg font-semibold')
@@ -90,14 +101,17 @@ class StepCodeGenerator:
             position=cursor['position']
         source=await self.flow.apply(self.step_id,doc,mode,position)
         if not self.current():return
-        self.flow.check(self.document())
+        self.flow.check(await self.current_document())
         candidate={**doc,'step_content':source}
         diagnostics=await self.controller.validate_step_candidate(candidate)
         if not self.current():return
-        self.flow.check(self.document())
+        self.flow.check(await self.current_document())
         if any(d.get('severity','error')=='error' for d in diagnostics):
             raise TaskError('CODEGEN_VALIDATION_FAILED','合并后的步骤未通过校验，请调整后再应用。')
-        self.hide_preview();self.code.set_value(source);self.changed()
+        self.hide_preview()
+        self.code.set_value(source)
+        await self.code.finish_write()
+        self.changed()
         ui.notify('已应用到草稿，待保存与调试。源上下文保持不变。')
 
     def invalidate(self):
@@ -146,7 +160,7 @@ class StepCodeGenerator:
                 with panels['code']:
                     if applicable:
                         ui.code(result['source'],language='python').classes('tw-codegen-source w-full')
-                        ui.button('在左侧预览',on_click=self.preview).props('flat dense')
+                        ui.button('在左侧预览',on_click=self.open_preview).props('flat dense')
                     else:
                         ui.label('当前没有可预览或应用的代码。请先处理上述问题，原步骤代码保持不变。').classes('text-sm text-gray-500')
                 with panels['events']:

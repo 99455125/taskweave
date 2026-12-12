@@ -20,7 +20,7 @@ class RunInputApplication(Protocol):
                    expected_input_id: str | None = None) -> CommandResult: ...
     @overload
     async def call(self, operation: Literal['run.start'], *, run_id: str, command_id: str,
-                   mode: str, target_step_id: str | None) -> CommandResult: ...
+                   mode: str, target_step_id: str | None, start_step_id: str | None = None) -> CommandResult: ...
 
 
 def request_key(run_id, waiting):
@@ -57,15 +57,17 @@ class InputSubmission:
         self.draft, self.editable_schema = draft, editable_schema
 
     def remember(self):
-        self.drafts[self.key] = deepcopy({'task': self.draft.task.raw, 'step': self.draft.step.raw})
+        self.drafts[self.key] = deepcopy({'task': self.draft.task.edits, 'step': self.draft.step.edits})
 
     def submission(self):
         if self.waiting['scope'] == 'task':
             steps = self.draft.step.values()
             if self.editable_schema is not None:
                 validate(steps, {**self.editable_schema, 'additionalProperties': True})
-            return self.draft.task.values(), {self.waiting['step_id']: steps}
-        return self.draft.step.values(), None
+            self.draft.task.values()  # Validate effective values; submit only manual edits.
+            return self.draft.task.explicit_values(), {self.waiting['step_id']: self.draft.step.explicit_values()}
+        self.draft.step.values()
+        return self.draft.step.explicit_values(), None
 
     def issues(self):
         try:
@@ -128,13 +130,14 @@ class RunInputs:
         if not waiting or (expected_request is not None and request_key(run_id, waiting) != expected_request):
             yield ResumeResult(False)
             return
-        validate(values, waiting['schema'])
+        validate({**waiting.get('values', {}), **values}, waiting['schema'])
         await self.port.call('run.inputs', run_id=run_id, command_id=str(uuid4()), inputs=values,
                              **({'step_inputs': step_inputs} if step_inputs is not None else {}),
                              **({'expected_input_id': waiting['id']} if expected_request is not None and waiting.get('id') else {}))
         yield ResumeResult(self.identity(run_id) == identity, waiting, 'accepted')
         command = request.get('last_command', {})
+        start = {'start_step_id': command['from']} if command.get('from') else {}
         await self.port.call('run.start', run_id=run_id, command_id=str(uuid4()),
-                             mode=command.get('mode', 'ALL'), target_step_id=command.get('target'))
+                             mode=command.get('mode', 'ALL'), target_step_id=command.get('target'), **start)
         self.drafts.pop(request_key(run_id, waiting), None)
         yield ResumeResult(self.identity(run_id) == identity, waiting)

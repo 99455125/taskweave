@@ -149,7 +149,7 @@ window[ns].document_id=crypto.randomUUID?.()||Array.from(crypto.getRandomValues(
 
     async def baseline(self, recording, page, document_id, *, timing="first_operation_observation",
                        frame=None, document_url=None):
-        from ._compat import snapshot
+        from .locators import snapshot
         identity = (page, document_id)
         if identity in recording.documents:
             return

@@ -19,8 +19,8 @@ class FlowEditorTests(unittest.TestCase):
         from taskweave.desktop.controller import DesktopController
         from taskweave.desktop.workbench import Workbench
         with tempfile.TemporaryDirectory() as home, Application(home) as app:
-            task = app.repo.create_task('move targets')
-            step = app.repo.save_step(task['task_id'], {'name': 'step'})
+            task = app.repositories.tasks.create_task('move targets')
+            step = app.repositories.steps.save_step(task['task_id'], {'name': 'step'})
             original = app.dispatch('task.flow.describe', {'task_id': task['task_id']})
             flow, loop_id = insert_control(original['flow'], 'loop')
             flow, inner_id = insert_control(flow, 'foreach', parent_id=loop_id+'-body')
@@ -156,7 +156,7 @@ class FlowEditorTests(unittest.TestCase):
         from taskweave.desktop.controller import DesktopController
         from taskweave.desktop.workbench import Workbench
         with tempfile.TemporaryDirectory() as home, Application(home) as app:
-            task = app.repo.create_task('empty canvas')
+            task = app.repositories.tasks.create_task('empty canvas')
             client = Client(page('/empty-flow'))
             async def scenario():
                 with client, patch.object(ui.menu_item, 'on_click', lambda item, callback: item.on('click', callback)):
@@ -225,12 +225,15 @@ class FlowEditorTests(unittest.TestCase):
             move_node(flow, control_id, control_id + "-body")
 
     def test_run_history_recognizes_iteration_paths(self):
-        from taskweave.desktop.components.execution_details import controlled_run, round_label
+        from taskweave.presentation.execution import round_label, run_progress
         import json
         self.assertEqual(round_label('/root/each/0/body/inner/2/body/action'), '第 1 轮 / 第 3 轮')
         flow, _ = insert_control(self.flow, 'foreach')
-        self.assertTrue(controlled_run({'definition_json': json.dumps({'flow': flow})}))
-        self.assertFalse(controlled_run({'definition_json': json.dumps({'flow': self.flow})}))
+        steps = [{'step_id': 'step-a', 'name': 'A'}, {'step_id': 'step-b', 'name': 'B'}]
+        run = {'status': 'RUNNING', 'definition_json': json.dumps({'flow': flow, 'steps': steps})}
+        self.assertIsNone(run_progress(run).fraction)
+        run['definition_json'] = json.dumps({'flow': self.flow, 'steps': steps})
+        self.assertEqual(run_progress(run).fraction, 0)
 
 
 if __name__ == "__main__":

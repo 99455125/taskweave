@@ -6,14 +6,14 @@ import unittest
 import asyncio
 from pathlib import Path
 
-from taskweave.infrastructure.storage import Store
+from taskweave.infrastructure.sqlite_storage import SQLiteStorage
 from taskweave.infrastructure.unit_of_work import SQLiteUnitOfWork
 
 
 class SQLiteUnitOfWorkTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
-        self.store = Store(Path(self.temp.name))
+        self.store = SQLiteStorage(Path(self.temp.name))
         self.uow = self.store.unit_of_work
         self.store.execute("CREATE TABLE uow_probe (value TEXT PRIMARY KEY)")
 

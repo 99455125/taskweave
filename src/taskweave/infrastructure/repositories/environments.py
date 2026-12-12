@@ -20,7 +20,7 @@ class EnvironmentRepository:
             raise TaskError("SECRET_REFERENCE_INVALID")
         environment_id = environment_id or uid()
         with self.store.transaction() as db:
-            if db.execute("SELECT 1 FROM runtime_lease l JOIN task_runs r USING(run_id) WHERE r.environment_id=?", (environment_id,)).fetchone():
+            if db.execute("SELECT 1 FROM runtime_lease l JOIN task_runs r USING(run_id) WHERE r.environment_id=? AND r.status<>'FAILED'", (environment_id,)).fetchone():
                 raise TaskError("ENVIRONMENT_LOCKED")
             db.execute(
                 "INSERT INTO environments(environment_id,name,public_config_json,secret_refs_json,descriptions_json) VALUES(?,?,?,?,?) ON CONFLICT(environment_id) DO UPDATE SET name=excluded.name,public_config_json=excluded.public_config_json,secret_refs_json=excluded.secret_refs_json,descriptions_json=excluded.descriptions_json",
@@ -43,6 +43,17 @@ class EnvironmentRepository:
             environment = db.execute("SELECT * FROM environments WHERE environment_id=?", (environment_id,)).fetchone()
             if environment is None:
                 raise TaskError("NOT_FOUND")
+            if db.execute("""
+                SELECT 1 FROM task_sequences s, json_each(s.nodes_json) node
+                WHERE json_extract(node.value, '$.environment_id') = ? LIMIT 1
+            """, (environment_id,)).fetchone():
+                raise TaskError("SEQUENCE_ENVIRONMENT_REFERENCED", "请先在任务组合中更换引用此环境的节点的执行环境")
+            if db.execute("""
+                SELECT 1 FROM sequence_runs r, json_each(r.snapshot_json, '$.nodes') node
+                WHERE r.status NOT IN ('SUCCEEDED', 'CANCELLED')
+                  AND json_extract(node.value, '$.environment_id') = ? LIMIT 1
+            """, (environment_id,)).fetchone():
+                raise TaskError("SEQUENCE_ENVIRONMENT_REFERENCED", "请先结束引用此环境的任务组合运行，或等待运行记录清理完成")
             if db.execute("SELECT 1 FROM runtime_lease l JOIN task_runs r USING(run_id) WHERE r.environment_id=?", (environment_id,)).fetchone():
                 raise TaskError("ENVIRONMENT_LOCKED")
             import json

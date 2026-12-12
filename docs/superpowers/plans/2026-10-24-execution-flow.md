@@ -29,7 +29,6 @@
 - 独立审查：只读检查本次增量，无确定性缺陷；审查者复跑五项新组件测试通过。
 - 独立组件浏览器：线性历史快照和分支/遍历/条件循环、九个长名称节点、选择/结果/错误及本轮结果入口均通过；1440px、650px 页面无横向溢出，画布可滚动至结束，无浏览器 pageerror。
 - 真实应用浏览器：独立临时 home 中创建并真实运行线性九步及条件/循环任务，两条执行成功，各九次动作。实际执行页面的流程、未执行出口、逐轮记录、步骤选择、保存结果弹窗及本轮结果弹窗通过；1440px/650px 的 documentWidth 分别等于视口宽度，画布内部滚动正常。没有真实外部服务或业务账号验收。
-- 浏览器证据目录：`/Users/xiaojuju/.codex/visualizations/2026/10/24/01a16d81-4956-7a23-99b2-abc6f1eb7d29/execution-flow/`。workbench-report.json 记录实际页面检查；workbench-{structured,linear}-{1440,650}.png 为实际页面截图；report.json 及其余四张截图为独立组件检查。
 - 验收脚本首次创建本地 worker 时因未加 multiprocessing 主入口保护而中断；补充保护后在新的独立临时 home 重建，两条真实执行成功。此问题仅在临时验收脚本，产品代码无对应变更。
 - 本次文件增量：flow_tree.py、execution_details.py、theme.py、test_execution_details.py、desktop.md 与本计划。已有其他修改保持原位。
 
@@ -57,5 +56,4 @@
 - 真实应用浏览器使用五条独立本地运行：多轮不同分支成功、判定前动作失败、零轮循环成功、线性首步失败、条件类型错误失败。八个页面状态和原结果/错误入口、节点选择后轮次保留、日志/结果/输入/快照页签切换通过；逐轮结果身份同时由组件回归验证；SVG 路径数、蓝色 stroke 和实际长度均验证。1440px、650px documentWidth 等于视口宽度，无页面横向溢出或 pageerror。
 - 额外浏览器几何检查：将分支卡片最小高度从240px改到84px，SVG 转折端点持续与实际分支中心对齐；切换运行移除覆盖层后重建正常，无 pageerror。
 - `uv run python scripts/check_project.py` 与 `git diff --check`：通过。
-- 本轮证据目录：`/Users/xiaojuju/.codex/visualizations/2026/10/24/01a16d81-4956-7a23-99b2-abc6f1eb7d29/recorded-execution-paths/`；report.json 为实际页面验证，geometry-report.json 为尺寸与重建验证，PNG 为各状态截图。使用独立临时 home、纯本地动作和真实 worker/数据库；不据此声称外部业务系统或其他平台验收。
 - 收尾：本轮独立验收服务已停止，证据和临时数据保留；没有操作业务工作空间。

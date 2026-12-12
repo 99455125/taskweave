@@ -13,8 +13,9 @@ from unittest.mock import patch
 
 from taskweave.core.ports import Scope, ResultRequest, StepResult
 from taskweave.core.validation import TaskError, validate
-from taskweave.infrastructure.storage import Results, uid, connect
-from taskweave.infrastructure.worker import PluginContext, Resources
+from taskweave.infrastructure.storage import Results
+from taskweave.infrastructure.sqlite_storage import uid, connect
+from taskweave.infrastructure.resource_sessions import PluginContext, Resources
 from taskweave.plugins.registry import Registry
 from taskweave_ssh import SshPlugin, connect_ssh, SshError
 from tests.fixtures.ssh_server import SshServer
@@ -274,11 +275,11 @@ class SshTests(unittest.IsolatedAsyncioTestCase):
         def run():
             with tempfile.TemporaryDirectory() as home, Application(home) as app:
                 app.configure_plugin('ssh',True)
-                env=app.repo.save_environment('SSH evidence',dict(self.ctx.environment),dict(self.ctx.secret_refs))['environment_id']
-                task=app.repo.create_task('SSH evidence')['task_id']
+                env=app.repositories.environments.save_environment('SSH evidence',dict(self.ctx.environment),dict(self.ctx.secret_refs))['environment_id']
+                task=app.repositories.tasks.create_task('SSH evidence')['task_id']
                 code='import os,sys,time; from pathlib import Path; print("partial success "+os.getenv("TOKEN"),flush=True); print("partial stderr",file=sys.stderr,flush=True); print("x"*9000,flush=True); Path("started").touch(); time.sleep(20)'
                 inputs={'argv':[sys.executable,'-c',code], 'env_secret_refs':{'TOKEN':'secret'}, 'timeout_seconds':60 if cancel else 1,'max_output_bytes':1024}
-                step=app.repo.save_step(task,{'name':'partial SSH command','capabilities':['ssh.exec'],
+                step=app.repositories.steps.save_step(task,{'name':'partial SSH command','capabilities':['ssh.exec'],
                     'step_content':'async def run(ctx, inputs):\n'+f'    command = await ctx.call("ssh.exec", {inputs!r})\n'+'    return ctx.result(data=command)'})
                 app.confirm_step_manual(step['step_id'],step['content_hash'],environment_id=env)
                 run=app.create_run(task,environment_id=env)
@@ -294,16 +295,16 @@ class SshTests(unittest.IsolatedAsyncioTestCase):
                 attempt=finished['attempts'][0]
                 self.assertEqual(attempt['effect_state'],'UNKNOWN')
                 self.assertEqual(attempt['error_code'],'CANCELLED' if cancel else 'SSH_COMMAND_TIMEOUT')
-                refs=app.repo.repositories.results.refs_for_attempt(attempt['attempt_id'])
+                refs=app.repositories.results.refs_for_attempt(attempt['attempt_id'])
                 self.assertEqual(len(refs),1)
                 self.assertEqual(refs[0]['handler_id'],'ssh.command_failure')
-                stored=app.repo.read_result(refs[0]['result_id'],Registry([SshPlugin()]))['data']
+                stored=app.repositories.results.read_result(refs[0]['result_id'],Registry([SshPlugin()]))['data']
                 self.assertIn('partial success',stored['result']['stdout'])
                 self.assertIn('partial stderr',stored['result']['stderr'])
                 self.assertIn('[REDACTED]',stored['result']['stdout'])
                 self.assertNotIn('special-secret-value',json.dumps(stored))
                 self.assertTrue(stored['result']['stdout_truncated'])
-                with self.assertRaisesRegex(TaskError,'OUTPUT_NOT_AVAILABLE'): app.repo.read_output(run['run_id'],step['step_id'])
+                with self.assertRaisesRegex(TaskError,'OUTPUT_NOT_AVAILABLE'): app.repositories.results.read_output(run['run_id'],step['step_id'])
         await asyncio.to_thread(run)
 
     async def test_connect_timeout_and_agent_disabled_fail_closed(self):
@@ -330,9 +331,9 @@ class SshTests(unittest.IsolatedAsyncioTestCase):
             import time
             with tempfile.TemporaryDirectory() as home, Application(home) as app:
                 app.configure_plugin('ssh',True)
-                env=app.repo.save_environment('SSH upload evidence',dict(self.ctx.environment),dict(self.ctx.secret_refs))['environment_id']
-                task=app.repo.create_task('SSH upload evidence')['task_id']
-                step=app.repo.save_step(task,{'name':'partial upload','capabilities':['ssh.upload'],
+                env=app.repositories.environments.save_environment('SSH upload evidence',dict(self.ctx.environment),dict(self.ctx.secret_refs))['environment_id']
+                task=app.repositories.tasks.create_task('SSH upload evidence')['task_id']
+                step=app.repositories.steps.save_step(task,{'name':'partial upload','capabilities':['ssh.upload'],
                     'step_content':'async def run(ctx, inputs):\n    transfer = await ctx.call("ssh.upload", {"local_path":"worker_source", "remote_path":"worker_dest"})\n    return ctx.result(data=transfer)'})
                 app.confirm_step_manual(step['step_id'],step['content_hash'],environment_id=env)
                 run=app.create_run(task,environment_id=env)
@@ -350,13 +351,13 @@ class SshTests(unittest.IsolatedAsyncioTestCase):
                 attempt=finished['attempts'][0]
                 self.assertEqual(attempt['effect_state'],'UNKNOWN')
                 self.assertEqual(attempt['error_code'],'CANCELLED')
-                refs=app.repo.repositories.results.refs_for_attempt(attempt['attempt_id'])
+                refs=app.repositories.results.refs_for_attempt(attempt['attempt_id'])
                 self.assertEqual(len(refs),1)
                 self.assertEqual(refs[0]['handler_id'],'ssh.transfer_failure')
-                stored=app.repo.read_result(refs[0]['result_id'],Registry([SshPlugin()]))['data']
+                stored=app.repositories.results.read_result(refs[0]['result_id'],Registry([SshPlugin()]))['data']
                 self.assertGreater(stored['result']['bytes_transferred'],0)
                 self.assertLess(stored['result']['bytes_transferred'],300000)
-                with self.assertRaisesRegex(TaskError,'OUTPUT_NOT_AVAILABLE'): app.repo.read_output(run['run_id'],step['step_id'])
+                with self.assertRaisesRegex(TaskError,'OUTPUT_NOT_AVAILABLE'): app.repositories.results.read_output(run['run_id'],step['step_id'])
         await asyncio.to_thread(run)
         self.assertFalse((self.root/'worker_dest').exists())
         self.assertFalse(list(self.root.glob('.taskweave-*')))
@@ -501,9 +502,9 @@ class SshTests(unittest.IsolatedAsyncioTestCase):
             import time
             with tempfile.TemporaryDirectory() as home, Application(home) as app:
                 app.configure_plugin('ssh',True)
-                env=app.repo.save_environment('SSH download evidence',dict(self.ctx.environment),dict(self.ctx.secret_refs))['environment_id']
-                task=app.repo.create_task('SSH download evidence')['task_id']
-                step=app.repo.save_step(task,{'name':'partial download','capabilities':['ssh.download','ssh.file'],
+                env=app.repositories.environments.save_environment('SSH download evidence',dict(self.ctx.environment),dict(self.ctx.secret_refs))['environment_id']
+                task=app.repositories.tasks.create_task('SSH download evidence')['task_id']
+                step=app.repositories.steps.save_step(task,{'name':'partial download','capabilities':['ssh.download','ssh.file'],
                     'step_content':'async def run(ctx, inputs):\n    transfer = await ctx.call("ssh.download", {"remote_path":"worker_download_source"})\n    return ctx.result(data=transfer, outputs=[ctx.output("ssh.file", "download", transfer["artifact"])])'})
                 app.confirm_step_manual(step['step_id'],step['content_hash'],environment_id=env)
                 run=app.create_run(task,environment_id=env)
@@ -517,14 +518,14 @@ class SshTests(unittest.IsolatedAsyncioTestCase):
                 attempt=finished['attempts'][0]
                 self.assertEqual(attempt['status'],'CANCELLED')
                 self.assertEqual(attempt['effect_state'],'NOT_STARTED')
-                refs=app.repo.repositories.results.refs_for_attempt(attempt['attempt_id'])
+                refs=app.repositories.results.refs_for_attempt(attempt['attempt_id'])
                 self.assertEqual(len(refs),1)
                 self.assertEqual(refs[0]['handler_id'],'ssh.transfer_failure')
-                stored=app.repo.read_result(refs[0]['result_id'],Registry([SshPlugin()]))['data']
+                stored=app.repositories.results.read_result(refs[0]['result_id'],Registry([SshPlugin()]))['data']
                 self.assertEqual(stored['result']['bytes_transferred'],65536)
                 self.assertEqual(stored['effect_state'],'UNKNOWN')
                 self.assertEqual(stored['error_code'],'CANCELLED')
                 self.assertNotIn('staged',stored['result']['completed'])
                 self.assertFalse((Path(home)/'tasks'/task/'artifacts').exists())
-                with self.assertRaisesRegex(TaskError,'OUTPUT_NOT_AVAILABLE'): app.repo.read_output(run['run_id'],step['step_id'])
+                with self.assertRaisesRegex(TaskError,'OUTPUT_NOT_AVAILABLE'): app.repositories.results.read_output(run['run_id'],step['step_id'])
         await asyncio.to_thread(run)

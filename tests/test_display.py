@@ -32,13 +32,13 @@ class ImageReferenceTests(unittest.TestCase):
 
     def test_named_id_and_legacy_capture(self):
         stored = {'capture': {'path': '/authorized/image', 'media_type': 'image/png', 'result_id': 'saved-id'}}
-        for payload in [{'output': 'capture'}, 'saved-id', {'capture': 'a1abfe9d-75db-4f90-832d-e2439a1f18a9'}, 'a1abfe9d-75db-4f90-832d-e2439a1f18a9']:
+        for payload in [{'output': 'capture'}, 'saved-id', {'capture': '00000000-0000-4000-8000-000000000001'}, '00000000-0000-4000-8000-000000000001']:
             self.assertEqual(image_reference(payload, stored), {'output': 'capture'})
         self.assertEqual(image_reference({'image_base64': 'abc'}, stored), {'image_base64': 'abc'})
 
     def test_unrelated_paths_and_ambiguous_images_rejected(self):
         stored = {name: {'path': '/authorized/' + name, 'media_type': 'image/png'} for name in ['one', 'two']}
-        for payload in ['/etc/passwd', 'a1abfe9d-75db-4f90-832d-e2439a1f18a9', {}]:
+        for payload in ['/etc/passwd', '00000000-0000-4000-8000-000000000001', {}]:
             with self.assertRaises(ValueError):
                 image_reference(payload, stored)
 

@@ -10,6 +10,230 @@ from taskweave.desktop.workbench import Workbench
 
 
 class StepEditorStateTests(unittest.TestCase):
+    def test_successful_single_trial_then_batch_confirmation_from_flow_footer(self):
+        from nicegui.client import Client
+        from nicegui.page import page
+        from taskweave.application.service import Application
+        from taskweave.desktop.controller import DesktopController
+        with tempfile.TemporaryDirectory() as home, Application(home, registry_factory='tests._plugin_fixture:build_registry') as app:
+            task = app.repositories.tasks.create_task('Confirmed trial with structured task flow')['task_id']
+            first = app.repositories.steps.save_step(task, {'name': 'First',
+                'step_content': 'async def run(ctx, inputs):\n    return ctx.result(data={"marker": "first"})\n'})
+            second = app.repositories.steps.save_step(task, {'name': 'Second',
+                'step_content': 'async def run(ctx, inputs):\n    return ctx.result(data={"marker": "second"})\n',
+                'input_schema': {'type': 'object', 'properties': {'marker': {'type': 'string'}}},
+                'bindings': {'marker': {'ref': {'source': 'step', 'step_id': first['step_id'], 'pointer': '/marker'}}}})
+            flow = {'version': 2, 'root': {'id': 'root', 'kind': 'sequence', 'children': [
+                {'id': first['step_id'], 'kind': 'action', 'step_id': first['step_id']},
+                {'id': 'choose', 'kind': 'if', 'name': '条件分支', 'cases': [{'id': 'yes', 'name': '分支 1', 'condition': {'op': 'eq', 'left': {'literal': True}, 'right': {'literal': True}},
+                    'body': {'id': 'yes-body', 'kind': 'sequence', 'children': [
+                        {'id': second['step_id'], 'kind': 'action', 'step_id': second['step_id']}]} }],
+                 'default': {'id': 'no', 'name': '否则', 'body': {'id': 'no-body', 'kind': 'sequence', 'children': []}}}]}}
+            app.repositories.tasks.save_flow(task, flow, app.repositories.tasks.definition_hash(task))
+            client = Client(page('/confirmed-trial-bound-editor'))
+            async def scenario():
+                with client:
+                    controller = DesktopController(app)
+                    wb = Workbench(controller)
+                    await wb.navigate('editor', task_id=task, step_id=first['step_id'])
+                    trial = await asyncio.to_thread(app.trial_step, first['step_id'], {}, 'confirmed-trial-fixture')
+                    done = await asyncio.to_thread(app.runs.wait, trial['run_id'])
+                    self.assertEqual(done['status'], 'SUCCEEDED')
+                    wb.trials[first['step_id']] = trial['run_id']
+                    from nicegui import ui
+                    from inspect import getclosurevars
+                    confirmations = [e for e in client.elements.values() if isinstance(e, ui.button) and e.text == '确认此版本']
+                    self.assertEqual(len(confirmations), 1)
+                    click = next(v for v in confirmations[0]._event_listeners.values() if v.type == 'click')
+                    await getclosurevars(click.handler).nonlocals['callback']()
+                    self.assertEqual(app.repositories.steps.step(first['step_id'])['validation_state'], 'VALIDATED')
+                    self.assertEqual(app.repositories.steps.step(first['step_id'])['validation_source'], 'TRIAL')
+                    labels = {getattr(e, 'text', '') for e in client.elements.values()}
+                    self.assertIn('已保存版本调试：成功', labels)
+                    self.assertIn('已保存版本确认：依据调试确认', labels)
+                    wb.edit_controls['code'].value = 'async def run(ctx, inputs):\n    return ctx.result(data={"marker": "new"})\n'
+                    await wb.save_editor()
+                    labels = {getattr(e, 'text', '') for e in client.elements.values()}
+                    self.assertIn('已保存版本调试：暂无有效尝试', labels)
+                    self.assertIn('已保存版本确认：待确认', labels)
+                    from unittest.mock import patch
+                    original_await = ui.dialog.__await__
+                    def approve(dialog):
+                        asyncio.get_running_loop().call_soon(dialog.submit, True)
+                        return original_await(dialog)
+                    with patch.object(ui.dialog, '__await__', approve), patch.object(ui, 'notify') as notify:
+                        await wb.step_ai_editor.confirm_step(wb.paint)
+                        self.assertIn('已人工确认此步骤版本', [call.args[0] for call in notify.call_args_list])
+                    labels = {getattr(e, 'text', '') for e in client.elements.values()}
+                    self.assertIn('已保存版本确认：人工确认', labels)
+                    self.assertIn('已保存版本调试：暂无有效尝试', labels)
+                    wb.edit_controls['code'].value = first['step_content']
+                    await wb.save_editor()
+                    confirmations = [e for e in client.elements.values() if isinstance(e, ui.button) and e.text == '确认此版本']
+                    click = next(v for v in confirmations[0]._event_listeners.values() if v.type == 'click')
+                    await getclosurevars(click.handler).nonlocals['callback']()
+                    await wb.navigate('editor', task_id=task, step_id=second['step_id'])
+                    self.assertEqual(await controller.previous_result(task, first['step_id']), {'marker': 'first'})
+                    self.assertEqual(wb.edit_controls['code'].value, second['step_content'])
+                    wb.edit_controls['name'].value = 'Second edited before batch confirmation'
+                    from nicegui import ui
+                    footer = next(e for e in client.elements.values() if 'tw-flow-footer' in e.classes)
+                    buttons = [e for e in footer.descendants() if isinstance(e, ui.button) and e.text == '批量确认步骤']
+                    self.assertEqual(len(buttons), 1)
+                    button = buttons[0]
+                    self.assertFalse(any(getattr(e, 'text', '') in ('确认全部步骤', '流程已确认', '流程待确认') for e in client.elements.values()))
+                    self.assertEqual(sum(getattr(e, 'text', '') == '批量确认步骤' for e in client.elements.values()), 1)
+                    from inspect import getclosurevars
+                    click = next(v for v in button._event_listeners.values() if v.type == 'click')
+                    await getclosurevars(click.handler).nonlocals['callback']()
+                    self.assertEqual(app.repositories.steps.step(second['step_id'])['validation_state'], 'VALIDATED')
+                    self.assertEqual(app.repositories.steps.step(second['step_id'])['validation_source'], 'MANUAL')
+                    self.assertEqual(app.repositories.steps.step(first['step_id'])['validation_source'], 'TRIAL')
+                    self.assertEqual([run['run_id'] for run in app.repositories.runs.list_runs()], [trial['run_id']])
+                    self.assertEqual(wb.step_id, second['step_id'])
+                    for expected in (first, {**second, 'name': 'Second edited before batch confirmation'}):
+                        actual = app.repositories.steps.step(expected['step_id'])
+                        self.assertEqual(actual['name'], expected['name'])
+                        self.assertEqual(actual['step_content'], expected['step_content'])
+                        self.assertEqual(actual['position'], expected['position'])
+            try:
+                asyncio.run(scenario())
+            finally:
+                client.delete()
+
+    def test_flow_footer_resolves_dirty_control_before_saving_and_confirming_steps(self):
+        from inspect import getclosurevars
+        from unittest.mock import patch
+        from nicegui import ui
+        from nicegui.client import Client
+        from nicegui.page import page
+        from taskweave.application.service import Application
+        from taskweave.desktop.controller import DesktopController
+        from taskweave.presentation.flow_editor import insert_control, find_node
+        with tempfile.TemporaryDirectory() as home, Application(home, registry_factory='tests._plugin_fixture:build_registry') as app:
+            task = app.repositories.tasks.create_task('Confirm dirty control')['task_id']
+            step = app.repositories.steps.save_step(task, {'name': 'Original',
+                'step_content': 'async def run(ctx, inputs):\n    return ctx.result(data=inputs)\n'})
+            flow, node_id = insert_control(app.tasks.flow(task), 'foreach')
+            app.tasks.save_flow(task, flow, app.tasks.definition_hash(task))
+            client = Client(page('/confirm-dirty-control'))
+            async def scenario():
+                with client:
+                    wb = Workbench(DesktopController(app))
+                    await wb.navigate('editor', task_id=task, step_id=step['step_id'])
+                    wb.edit_controls['name'].value = 'Saved when confirmed'
+                    configure = next(e for e in client.elements.values() if e.props.get('aria-label') == '配置列表遍历')
+                    click = next(v for v in configure._event_listeners.values() if v.type == 'click')
+                    await getclosurevars(click.handler).nonlocals['callback']()
+                    limit = next(e for e in client.elements.values() if e.props.get('label') == '最多项数')
+                    limit.value = 42
+                    footer = next(e for e in client.elements.values() if 'tw-flow-footer' in e.classes)
+                    button = next(e for e in footer.descendants() if getattr(e, 'text', '') == '批量确认步骤')
+                    click = next(v for v in button._event_listeners.values() if v.type == 'click')
+                    confirm = getclosurevars(click.handler).nonlocals['callback']
+                    choices = iter(('stay', 'save'))
+                    async def decision():
+                        return next(choices)
+                    with patch.object(ui.dialog, '__await__', lambda _: decision().__await__()):
+                        await confirm()
+                        unchanged = app.repositories.steps.step(step['step_id'])
+                        self.assertEqual((unchanged['name'], unchanged['validation_state']), ('Original', 'DRAFT'))
+                        self.assertEqual(find_node(app.tasks.flow(task), node_id)[0]['max_items'], 1000)
+                        self.assertEqual(limit.value, 42)
+                        await confirm()
+                    confirmed = app.repositories.steps.step(step['step_id'])
+                    self.assertEqual((confirmed['name'], confirmed['validation_state'], confirmed['validation_source']),
+                                     ('Saved when confirmed', 'VALIDATED', 'MANUAL'))
+                    self.assertEqual(find_node(app.tasks.flow(task), node_id)[0]['max_items'], 42)
+                    self.assertEqual(app.repositories.runs.list_runs(), [])
+            try:
+                asyncio.run(scenario())
+            finally:
+                client.delete()
+
+    def test_failed_binding_render_cannot_save_previous_step_into_selected_step(self):
+        from nicegui.client import Client
+        from nicegui.page import page
+        from taskweave.application.service import Application
+        from taskweave.desktop.controller import DesktopController
+        from taskweave.core.validation import TaskError
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as home, Application(home, registry_factory='tests._plugin_fixture:build_registry') as app:
+            task = app.repositories.tasks.create_task('Failed editor construction')['task_id']
+            first = app.repositories.steps.save_step(task, {'name': 'First', 'step_content': 'async def run(ctx, inputs):\n    return ctx.result(data={"first": True})\n'})
+            second = app.repositories.steps.save_step(task, {'name': 'Second', 'step_content': 'async def run(ctx, inputs):\n    return ctx.result(data={"second": True})\n',
+                'input_schema': {'type': 'object', 'properties': {'value': {'type': 'string'}}},
+                'bindings': {'value': {'ref': {'source': 'step', 'step_id': first['step_id'], 'pointer': '/value'}}}})
+            client = Client(page('/failed-editor-construction'))
+            async def scenario():
+                with client:
+                    controller = DesktopController(app)
+                    wb = Workbench(controller)
+                    await wb.navigate('editor', task_id=task, step_id=first['step_id'])
+                    with patch.object(controller, 'previous_result', AsyncMock(side_effect=TaskError('RESULT_NOT_FOUND'))):
+                        with self.assertRaises(TaskError) as failure:
+                            await wb.navigate('editor', task_id=task, step_id=second['step_id'])
+                        self.assertEqual(failure.exception.code, 'RESULT_NOT_FOUND')
+                    with self.assertRaises(TaskError) as save_error:
+                        await wb.save_editor()
+                    self.assertIn(save_error.exception.code, {'EDITOR_NOT_READY', 'EDITOR_CHANGED'})
+                    for expected in (first, second):
+                        actual = app.repositories.steps.step(expected['step_id'])
+                        self.assertEqual(actual['name'], expected['name'])
+                        self.assertEqual(actual['step_content'], expected['step_content'])
+            try:
+                asyncio.run(scenario())
+            finally:
+                client.delete()
+
+    def test_superseded_repaint_cannot_publish_old_controls_into_new_step(self):
+        from nicegui.client import Client
+        from nicegui.page import page
+        from taskweave.application.service import Application
+        from taskweave.desktop.controller import DesktopController
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as home, Application(home, registry_factory='tests._plugin_fixture:build_registry') as app:
+            task = app.repositories.tasks.create_task('Superseded repaint')['task_id']
+            first = app.repositories.steps.save_step(task, {'name': 'First', 'step_content': 'async def run(ctx, inputs):\n    return ctx.result(data={"first": True})\n',
+                'input_schema': {'type': 'object', 'properties': {'key': {'type': 'string'}}},
+                'bindings': {'key': {'ref': {'source': 'environment', 'pointer': '/key'}}}})
+            second = app.repositories.steps.save_step(task, {'name': 'Second', 'step_content': 'async def run(ctx, inputs):\n    return ctx.result(data={"second": True})\n'})
+            client = Client(page('/superseded-repaint'))
+            async def scenario():
+                with client:
+                    controller = DesktopController(app)
+                    wb = Workbench(controller)
+                    await wb.navigate('editor', task_id=task, step_id=first['step_id'])
+                    held, resume = asyncio.Event(), asyncio.Event()
+                    call = controller.call
+                    blocked = False
+                    async def delayed(operation, **params):
+                        nonlocal blocked
+                        if operation == 'environment.list' and wb.step_id == first['step_id'] and not blocked:
+                            blocked = True
+                            held.set()
+                            await resume.wait()
+                        return await call(operation, **params)
+                    async def repaint_with_slot():
+                        with client:
+                            await wb.paint()
+                    with patch.object(controller, 'call', side_effect=delayed):
+                        repaint = asyncio.create_task(repaint_with_slot())
+                        try:
+                            await asyncio.wait_for(held.wait(), 3)
+                            await wb.navigate('editor', task_id=task, step_id=second['step_id'])
+                        finally:
+                            resume.set()
+                            await repaint
+                    self.assertEqual(wb.edit_controls['code'].value, second['step_content'])
+                    self.assertFalse(wb.edit_controls['code'].is_deleted)
+                    await wb.save_editor()
+                    self.assertEqual(app.repositories.steps.step(second['step_id'])['step_content'], second['step_content'])
+            try:
+                asyncio.run(scenario())
+            finally:
+                client.delete()
+
     def test_action_insertion_uses_cursor_line_indentation_and_preserves_return(self):
         from taskweave.desktop.components.step_editor import insert_action_source
         source = ('async def run(ctx, inputs):\n'
@@ -36,7 +260,7 @@ class StepEditorStateTests(unittest.TestCase):
                   '    return ctx.result(\n'
                   '        data={"title": title}\n'
                   '    )\n')
-        invocation = "value = await ctx.call('demo.echo', {})"
+        invocation = "value = await ctx.call('fixture.echo', {})"
         for marker, before in [('第二行', '    title ='), ('data={', '    return')]:
             result = insert_action_source(source, invocation, source.index(marker) + 2)
             ast.parse(result)
@@ -49,9 +273,9 @@ class StepEditorStateTests(unittest.TestCase):
         from nicegui.page import page
         from taskweave.application.service import Application
         from taskweave.desktop.controller import DesktopController
-        with tempfile.TemporaryDirectory() as home, Application(home, registry_factory="taskweave.plugins.demo:build_registry") as app:
-            task = app.repo.create_task('action preview')
-            step = app.repo.save_step(task['task_id'], {'name': 'local',
+        with tempfile.TemporaryDirectory() as home, Application(home, registry_factory="tests._plugin_fixture:build_registry") as app:
+            task = app.repositories.tasks.create_task('action preview')
+            step = app.repositories.steps.save_step(task['task_id'], {'name': 'local',
                 'step_content': 'async def run(ctx, inputs):\n    return ctx.result(data=inputs)\n'})
             client = Client(page('/action-preview'))
             async def scenario():
@@ -59,9 +283,9 @@ class StepEditorStateTests(unittest.TestCase):
                     wb = Workbench(DesktopController(app))
                     await wb.navigate('editor', task_id=task['task_id'], step_id=step['step_id'])
                     action = next(e for e in client.elements.values() if e.props.get('label') == '插件动作')
-                    wb.edit_controls['caps'].set_value(['demo'])
+                    wb.edit_controls['caps'].set_value(['fixture'])
                     self.assertNotIn('text.upper', action.options)
-                    wb.edit_controls['caps'].set_value(['demo', 'text'])
+                    wb.edit_controls['caps'].set_value(['fixture', 'text'])
                     action.set_value('text.upper')
                     preview = next((e for e in client.elements.values() if 'tw-action-preview' in e.classes), None)
                     self.assertIsNotNone(preview, 'Action parameters need a live code preview')
@@ -69,8 +293,8 @@ class StepEditorStateTests(unittest.TestCase):
                     text.set_value('记录📄')
                     self.assertIn("'text': '记录📄'", preview.content)
                     self.assertEqual(wb.edit_controls['code'].value, step['step_content'])
-                    self.assertEqual(wb.edit_controls['caps'].value, ['demo', 'text'])
-                    wb.edit_controls['caps'].set_value(['demo'])
+                    self.assertEqual(wb.edit_controls['caps'].value, ['fixture', 'text'])
+                    wb.edit_controls['caps'].set_value(['fixture'])
                     self.assertNotIn('text.upper', action.options)
                     self.assertNotEqual(action.value, 'text.upper')
             try:
@@ -85,8 +309,8 @@ class StepEditorStateTests(unittest.TestCase):
         from taskweave.application.service import Application
         from taskweave.desktop.controller import DesktopController
         with tempfile.TemporaryDirectory() as home, Application(home) as app:
-            task = app.repo.create_task('inline web candidate')
-            step = app.repo.save_step(task['task_id'], {'name': 'read local',
+            task = app.repositories.tasks.create_task('inline web candidate')
+            step = app.repositories.steps.save_step(task['task_id'], {'name': 'read local',
                 'step_content': 'async def run(ctx, inputs):\n    return ctx.result(data=inputs)\n'})
             client = Client(page('/inline-web-review'))
             async def scenario():
@@ -134,8 +358,8 @@ class StepEditorStateTests(unittest.TestCase):
         from taskweave.application.service import Application
         from taskweave.desktop.controller import DesktopController
         with tempfile.TemporaryDirectory() as home, Application(home) as app:
-            task = app.repo.create_task('inline candidate')
-            step = app.repo.save_step(task['task_id'], {'name': 'read local',
+            task = app.repositories.tasks.create_task('inline candidate')
+            step = app.repositories.steps.save_step(task['task_id'], {'name': 'read local',
                 'step_content': 'async def run(ctx, inputs):\n    return ctx.result(data=inputs)\n'})
             client = Client(page('/inline-review'))
             async def scenario():
@@ -160,13 +384,14 @@ class StepEditorStateTests(unittest.TestCase):
                     self.assertFalse(main.visible)
                     self.assertIs(wb.edit_controls['code'], code)
                     self.assertEqual(code.value, step['step_content'])
-                    self.assertEqual(app.repo.step(step['step_id'])['step_content'], step['step_content'])
+                    self.assertEqual(app.repositories.steps.step(step['step_id'])['step_content'], step['step_content'])
             try:
                 asyncio.run(scenario())
             finally:
                 client.delete()
 
     def test_code_assistant_switching_preserves_code_plugin_and_form_drafts(self):
+        from types import SimpleNamespace
         from nicegui import ui
         from nicegui.client import Client
         from nicegui.page import page
@@ -174,16 +399,17 @@ class StepEditorStateTests(unittest.TestCase):
         from taskweave.desktop.controller import DesktopController
 
         with tempfile.TemporaryDirectory() as home, Application(home) as app:
-            task = app.repo.create_task('assistant layout')
-            step = app.repo.save_step(task['task_id'], {'name': '查询记录', 'capabilities': []})
+            task = app.repositories.tasks.create_task('assistant layout')
+            step = app.repositories.steps.save_step(task['task_id'], {'name': '查询记录', 'capabilities': []})
             client = Client(page('/code-assistant-switching'))
             async def scenario():
                 with client:
                     wb = Workbench(DesktopController(app))
                     await wb.navigate('editor', task_id=task['task_id'], step_id=step['step_id'])
+                    self.assertEqual(sum(isinstance(e, ui.button) and e.text == 'AI 编写'
+                                         for e in client.elements.values()), 1)
                     tabs = next(e for e in client.elements.values() if 'tw-step-workspace-tabs' in e.classes)
-                    tabs.set_value('code')
-                    await asyncio.sleep(0)
+                    await tabs._change_handlers[0](SimpleNamespace(value='code'))
                     code = wb.edit_controls['code']
                     code.set_value('async def run(ctx, inputs):\n    return ctx.result(data={"draft": True})\n')
                     supplement = next(e for e in client.elements.values() if e.props.get('label') == '本轮编写要求')
@@ -210,9 +436,8 @@ class StepEditorStateTests(unittest.TestCase):
                     click('插入动作')
                     self.assertTrue(action_panel.visible)
                     self.assertEqual(action_selection.value, original_action)
-                    tabs.set_value('basic')
-                    tabs.set_value('code')
-                    await asyncio.sleep(0)
+                    await tabs._change_handlers[0](SimpleNamespace(value='basic'))
+                    await tabs._change_handlers[0](SimpleNamespace(value='code'))
                     self.assertTrue(action_panel.visible)
                     self.assertIs(wb.edit_controls['code'], code)
                     self.assertIn('"draft": True', wb.step_editor.document()['step_content'])
@@ -230,10 +455,11 @@ class StepEditorStateTests(unittest.TestCase):
                     self.assertTrue(next(e for e in client.elements.values() if 'tw-action-panel' in e.classes).visible)
                     self.assertEqual(next(e for e in client.elements.values() if e.props.get('label') == '本轮编写要求').value, '保留当前查询')
                     tabs = next(e for e in client.elements.values() if 'tw-step-workspace-tabs' in e.classes)
-                    tabs.set_value('basic')
-                    await asyncio.sleep(0)
+                    await tabs._change_handlers[0](SimpleNamespace(value='basic'))
                     heading = next(e for e in client.elements.values() if 'tw-step-config-heading' in e.classes)
-                    click('AI 编写', heading)
+                    self.assertFalse(any(isinstance(e, ui.button) and e.text == 'AI 编写' for e in heading.descendants()))
+                    await tabs._change_handlers[0](SimpleNamespace(value='code'))
+                    click('AI 编写', next(e for e in client.elements.values() if 'tw-code-toolbar' in e.classes))
                     self.assertEqual(tabs.value, 'code')
                     self.assertTrue(next(e for e in client.elements.values() if 'tw-code-assistant' in e.classes).visible)
                     self.assertIn('"draft": True', wb.step_editor.document()['step_content'])
@@ -248,8 +474,8 @@ class StepEditorStateTests(unittest.TestCase):
         from taskweave.application.service import Application
         from taskweave.desktop.controller import DesktopController
         with tempfile.TemporaryDirectory() as home, Application(home) as app:
-            task = app.repo.create_task('unchanged step')
-            step = app.repo.save_step(task['task_id'], {
+            task = app.repositories.tasks.create_task('unchanged step')
+            step = app.repositories.steps.save_step(task['task_id'], {
                 'name': 'one capability', 'capabilities': ['fixture.read'], 'timeout_ms': 1500,
             })
             client = Client(page('/unchanged-step'))
@@ -322,8 +548,8 @@ class StepEditorStateTests(unittest.TestCase):
         from taskweave.desktop.controller import DesktopController
         from taskweave.presentation.flow_editor import insert_control, find_node
         with tempfile.TemporaryDirectory() as home, Application(home) as app:
-            task = app.repo.create_task('flow editor')
-            step = app.repo.save_step(task['task_id'], {'name': '查询'})
+            task = app.repositories.tasks.create_task('flow editor')
+            step = app.repositories.steps.save_step(task['task_id'], {'name': '查询'})
             baseline = app.dispatch('task.flow.describe', {'task_id': task['task_id']})
             flow, node_id = insert_control(baseline['flow'], 'foreach')
             app.dispatch('task.flow.save', {'task_id': task['task_id'], 'flow': flow,
@@ -337,7 +563,7 @@ class StepEditorStateTests(unittest.TestCase):
                                   if e.props.get('aria-label') == '配置列表遍历')
                     wb.edit_controls['name'].value = '尚未保存的步骤名称'
                     await branch.test_click()
-                    self.assertEqual(app.repo.step(step['step_id'])['name'], '查询')
+                    self.assertEqual(app.repositories.steps.step(step['step_id'])['name'], '查询')
                     panel = next(e for e in client.elements.values() if 'tw-control-panel' in e.classes)
                     self.assertTrue(panel.visible)
                     step_panel = next(e for e in client.elements.values() if 'tw-editor-panel' in e.classes)
@@ -388,8 +614,8 @@ class StepEditorStateTests(unittest.TestCase):
             button.test_click = kwargs.get('on_click')
             return button
         with tempfile.TemporaryDirectory() as home, Application(home) as app:
-            task = app.repo.create_task('multiple exits')
-            step = app.repo.save_step(task['task_id'], {'name': '查询'})
+            task = app.repositories.tasks.create_task('multiple exits')
+            step = app.repositories.steps.save_step(task['task_id'], {'name': '查询'})
             baseline = app.dispatch('task.flow.describe', {'task_id': task['task_id']})
             flow, node_id = insert_control(baseline['flow'], 'if')
             app.dispatch('task.flow.save', {'task_id': task['task_id'], 'flow': flow,
@@ -420,7 +646,7 @@ class StepEditorStateTests(unittest.TestCase):
                                     if e.props.get('aria-label') == '选择步骤：查询')
                     self.assertIs(wb.step_editor.view['selected_step_control'], selected)
                     self.assertFalse(selected.is_deleted)
-                    self.assertEqual(app.repo.step(step['step_id'])['name'], '查询')
+                    self.assertEqual(app.repositories.steps.step(step['step_id'])['name'], '查询')
                     await button('返回步骤').test_click()
                     self.assertEqual(wb.edit_controls['name'].value, '尚未保存的步骤名称')
                     configure = next(e for e in client.elements.values()
@@ -459,9 +685,9 @@ class StepEditorStateTests(unittest.TestCase):
         from taskweave.application.service import Application
         from taskweave.desktop.controller import DesktopController
         with tempfile.TemporaryDirectory() as home, Application(home) as app:
-            task = app.repo.create_task('metadata')
-            previous = app.repo.save_step(task['task_id'], {'name': 'source'})
-            step = app.repo.save_step(task['task_id'], {
+            task = app.repositories.tasks.create_task('metadata')
+            previous = app.repositories.steps.save_step(task['task_id'], {'name': 'source'})
+            step = app.repositories.steps.save_step(task['task_id'], {
                 'name': 'consumer',
                 'bindings': {'payload': {'ref': {'source': 'step', 'step_id': previous['step_id'], 'output': 'data', 'pointer': '/payload'}}},
             })
@@ -493,20 +719,20 @@ class StepEditorStateTests(unittest.TestCase):
         from taskweave.core.validation import TaskError
 
         with tempfile.TemporaryDirectory() as home, Application(home) as app:
-            task = app.repo.create_task('debug reload')
-            step = app.repo.save_step(task['task_id'], {
+            task = app.repositories.tasks.create_task('debug reload')
+            step = app.repositories.steps.save_step(task['task_id'], {
                 'name': 'failed debug',
                 'input_schema': {'type': 'object', 'properties': {'details': {'type': 'object'}}},
                 'step_content': 'async def run(ctx, inputs):\n    raise RuntimeError("temporary failure")\n',
             })
             # Seed two frozen run records: no worker is needed to verify that
             # rebuilding this tab must retain its explicitly selected record.
-            trial = app.repo.create_run(task['task_id'], {}, app.registry.versions,
+            trial = app.repositories.runs.create_run(task['task_id'], {}, app.registry.versions,
                                         trial_step_id=step['step_id'])
-            later = app.repo.create_run(task['task_id'], {}, app.registry.versions,
+            later = app.repositories.runs.create_run(task['task_id'], {}, app.registry.versions,
                                         trial_step_id=step['step_id'])
             for row, timestamp in ((trial, '2026-09-30T00:00:00'), (later, '2026-09-30T00:00:01')):
-                app.repo.execute('UPDATE task_runs SET status=?, started_at=? WHERE run_id=?',
+                app.storage.execute('UPDATE task_runs SET status=?, started_at=? WHERE run_id=?',
                                  ('FAILED', timestamp, row['run_id']))
             controller, recovery = DesktopController(app), {}
             first, second = Client(page('/debug-reload-first')), Client(page('/debug-reload-second'))
@@ -571,8 +797,8 @@ class StepEditorStateTests(unittest.TestCase):
             button.test_click = kwargs.get('on_click')
             return button
         with tempfile.TemporaryDirectory() as home, Application(home) as app:
-            task = app.repo.create_task('incomplete reload')
-            step = app.repo.save_step(task['task_id'], {'name': 'original',
+            task = app.repositories.tasks.create_task('incomplete reload')
+            step = app.repositories.steps.save_step(task['task_id'], {'name': 'original',
                 'step_content': 'async def run(ctx, inputs):\n    return ctx.result(data=inputs)\n'})
             controller, recovery = DesktopController(app), {}
             first = Client(page('/incomplete-first'))
@@ -604,7 +830,7 @@ class StepEditorStateTests(unittest.TestCase):
                     self.assertEqual(wb.edit_controls['name'].value, 'original')
                     self.assertEqual(wb.edit_controls['bindings'], [])
                     self.assertEqual(wb.run_input_dialog.state.drafts, {})
-                    self.assertEqual(app.repo.step(step['step_id'])['name'], 'original')
+                    self.assertEqual(app.repositories.steps.step(step['step_id'])['name'], 'original')
             try:
                 asyncio.run(scenario())
             finally:
@@ -628,8 +854,8 @@ class StepEditorStateTests(unittest.TestCase):
                 return choice().__await__()
 
         with tempfile.TemporaryDirectory() as home, Application(home) as app:
-            task = app.repo.create_task('clean reload')
-            step = app.repo.save_step(task['task_id'], {'name': 'original',
+            task = app.repositories.tasks.create_task('clean reload')
+            step = app.repositories.steps.save_step(task['task_id'], {'name': 'original',
                 'step_content': 'async def run(ctx, inputs):\n    return ctx.result(data=inputs)\n'})
             client, recovery = Client(page('/clean-step-reload')), {}
             async def scenario():
@@ -649,7 +875,7 @@ class StepEditorStateTests(unittest.TestCase):
                         await wb.navigate('home')
                     wb.capture_reload_state()
                     self.assertNotIn('step', recovery)
-                    self.assertEqual(app.repo.step(step['step_id'])['name'], 'explicitly saved')
+                    self.assertEqual(app.repositories.steps.step(step['step_id'])['name'], 'explicitly saved')
             try:
                 asyncio.run(scenario())
             finally:
@@ -665,8 +891,8 @@ class StepEditorStateTests(unittest.TestCase):
         from taskweave.core.validation import TaskError
 
         with tempfile.TemporaryDirectory() as home, Application(home) as app:
-            task = app.repo.create_task('reload drafts')
-            step = app.repo.save_step(task['task_id'], {'name': 'persisted',
+            task = app.repositories.tasks.create_task('reload drafts')
+            step = app.repositories.steps.save_step(task['task_id'], {'name': 'persisted',
                 'step_content': 'async def run(ctx, inputs):\n    return ctx.result(data=inputs)\n'})
             controller, recovery = DesktopController(app), {}
             first = Client(page('/raw-draft-first'))
@@ -681,11 +907,11 @@ class StepEditorStateTests(unittest.TestCase):
                     schema.add('金额', {'type': 'number'})
                     schema.rows[0][2].value = '{invalid-json'
                     wb.capture_reload_state()
-                    self.assertEqual(app.repo.step(step['step_id'])['name'], 'persisted')
+                    self.assertEqual(app.repositories.steps.step(step['step_id'])['name'], 'persisted')
                 first.delete()
                 # A concurrent saved version must not become the recovered
                 # draft's new optimistic-lock baseline.
-                app.repo.save_step(task['task_id'], {**step, 'name': 'other saved version'},
+                app.repositories.steps.save_step(task['task_id'], {**step, 'name': 'other saved version'},
                                    step_id=step['step_id'], expected_hash=step['content_hash'])
                 with second:
                     wb = Workbench(controller, reload_state=recovery)
@@ -703,7 +929,7 @@ class StepEditorStateTests(unittest.TestCase):
                         await wb.save_editor()
                     self.assertEqual(conflict.exception.code, 'EDIT_CONFLICT')
                     self.assertEqual(wb.edit_controls['name'].value, '未保存中文标题')
-                    self.assertEqual(app.repo.step(step['step_id'])['name'], 'other saved version')
+                    self.assertEqual(app.repositories.steps.step(step['step_id'])['name'], 'other saved version')
             try:
                 asyncio.run(scenario())
             finally:
@@ -718,8 +944,8 @@ class StepEditorStateTests(unittest.TestCase):
         from taskweave.desktop.controller import DesktopController
 
         with tempfile.TemporaryDirectory() as home, Application(home) as app:
-            task = app.repo.create_task("autosave")
-            step = app.repo.save_step(task['task_id'], {
+            task = app.repositories.tasks.create_task("autosave")
+            step = app.repositories.steps.save_step(task['task_id'], {
                 'name': 'original',
                 'step_content': 'async def run(ctx, inputs):\n    return ctx.result(data=inputs)\n',
             })
@@ -731,13 +957,13 @@ class StepEditorStateTests(unittest.TestCase):
                     workbench.edit_controls['name'].value = 'edited-name'
                     self.assertEqual(workbench._step_editor().timers, [])
                     self.assertIsNone(workbench._editor_view('trial_form'))
-                    self.assertEqual(app.repo.step(step['step_id'])['name'], 'original')
+                    self.assertEqual(app.repositories.steps.step(step['step_id'])['name'], 'original')
                     elements = list(client.elements.values())
                     self.assertNotIn('确认验证并保存', [getattr(e, 'text', None) for e in elements])
-                    self.assertIn('确认验证', [getattr(e, 'text', None) for e in elements])
+                    self.assertIn('确认此版本', [getattr(e, 'text', None) for e in elements])
                     await workbench.save_editor()
-                    self.assertEqual(app.repo.step(step['step_id'])['name'], 'edited-name')
-                    self.assertEqual(workbench._editor_view('save_state').text, '已保存')
+                    self.assertEqual(app.repositories.steps.step(step['step_id'])['name'], 'edited-name')
+                    self.assertFalse(workbench._step_editor_is_dirty())
             try:
                 asyncio.run(scenario())
             finally:
@@ -756,8 +982,8 @@ class StepEditorStateTests(unittest.TestCase):
             button.test_click = kwargs.get('on_click')
             return button
         with tempfile.TemporaryDirectory() as home, Application(home) as app:
-            task = app.repo.create_task('debug lazy')
-            step = app.repo.save_step(task['task_id'], {'name': 'original',
+            task = app.repositories.tasks.create_task('debug lazy')
+            step = app.repositories.steps.save_step(task['task_id'], {'name': 'original',
                 'step_content': 'async def run(ctx, inputs):\n    return ctx.result(data=inputs)\n'})
             from taskweave.presentation.flow_editor import insert_control
             original_flow = app.dispatch('task.flow.describe', {'task_id': task['task_id']})
@@ -774,9 +1000,16 @@ class StepEditorStateTests(unittest.TestCase):
                     code_workspace = next(e for e in client.elements.values() if 'tw-step-code' in e.classes)
                     self.assertIs(debug.parent_slot.parent, code_workspace)
                     self.assertFalse(debug.visible)
-                    toggle = next(e for e in client.elements.values() if getattr(e, 'text', None) == '调试')
+                    self.assertFalse(any(isinstance(e, original_button) and e.text == '调试' for e in client.elements.values()))
+                    tabs = wb.step_editor.view['workspace_tabs']
+                    self.assertEqual(sum(isinstance(e, ui.tab) and e.props.get('name') == 'debug' for e in tabs.descendants()), 1)
+                    async def select_section(section):
+                        from types import SimpleNamespace
+                        await tabs._change_handlers[0](SimpleNamespace(value=section))
+                        self.assertEqual(tabs.value, section)
                     wb.edit_controls['name'].value = 'unsaved draft'
-                    await toggle.test_click()
+                    await select_section('code')
+                    await select_section('debug')
                     form = wb._editor_view('trial_form')
                     self.assertIsNotNone(form)
                     self.assertTrue(debug.visible)
@@ -794,11 +1027,11 @@ class StepEditorStateTests(unittest.TestCase):
                     while parent is not toolbar and parent.parent_slot:
                         parent = parent.parent_slot.parent
                     self.assertIs(parent, toolbar)
-                    self.assertEqual(app.repo.step(step['step_id'])['name'], 'original')
-                    await toggle.test_click()
+                    self.assertEqual(app.repositories.steps.step(step['step_id'])['name'], 'original')
+                    await select_section('code')
                     self.assertFalse(debug.visible)
                     self.assertFalse(toolbar.visible)
-                    await toggle.test_click()
+                    await select_section('debug')
                     self.assertIs(wb._editor_view('trial_form'), form)
                     self.assertIs(wb.edit_controls['code'], original_code)
                     self.assertEqual(wb._editor_view('trial_ai_supplement').value, '保留当前输入与业务逻辑')
@@ -811,10 +1044,273 @@ class StepEditorStateTests(unittest.TestCase):
                     self.assertTrue(toolbar.visible)
                     self.assertIs(wb._editor_view('trial_form'), form)
                     self.assertEqual(wb.edit_controls['name'].value, 'unsaved draft')
-                    with self.assertRaisesRegex(Exception, '先保存步骤'):
-                        await wb.step_for_confirmation()
-                    await wb.save_editor()
                     self.assertEqual((await wb.step_for_confirmation())['name'], 'unsaved draft')
+                    persisted = app.repositories.steps.step(step['step_id'])
+                    self.assertEqual(persisted['name'], 'unsaved draft')
+                    self.assertEqual(persisted['validation_state'], 'DRAFT')
+            try:
+                asyncio.run(scenario())
+            finally:
+                client.delete()
+
+    def test_slow_debug_build_preserves_latest_tab_and_has_one_host(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from nicegui.client import Client
+        from nicegui.page import page
+        from taskweave.application.service import Application
+        from taskweave.desktop.controller import DesktopController
+        for entry in ('tab', 'open_debug'):
+            for latest in ('code', 'basic', 'debug'):
+                with self.subTest(entry=entry, latest=latest), tempfile.TemporaryDirectory() as home, Application(home) as app:
+                    task = app.repositories.tasks.create_task('Slow debug')['task_id']
+                    step = app.repositories.steps.save_step(task, {'name': 'Original',
+                        'step_content': 'async def run(ctx, inputs):\n    return ctx.result(data=inputs)\n'})
+                    client = Client(page('/slow-debug-' + entry + '-' + latest))
+                    async def scenario():
+                        with client:
+                            controller = DesktopController(app)
+                            wb = Workbench(controller)
+                            await wb.navigate('editor', task_id=task, step_id=step['step_id'])
+                            tabs = wb.step_editor.view['workspace_tabs']
+                            code = wb.edit_controls['code']
+                            wb.edit_controls['name'].value = 'Unsaved draft'
+                            held, release = asyncio.Event(), asyncio.Event()
+                            call = controller.call
+                            async def delayed(operation, **params):
+                                if operation == 'environment.list':
+                                    held.set()
+                                    await release.wait()
+                                return await call(operation, **params)
+                            async def select(section):
+                                with client:
+                                    await tabs._change_handlers[0](SimpleNamespace(value=section))
+                            async def open_debug():
+                                with client:
+                                    await wb.step_editor.view['open_debug']()
+                            with patch.object(controller, 'call', side_effect=delayed):
+                                pending = [asyncio.create_task(select('debug') if entry == 'tab' else open_debug())]
+                                try:
+                                    await asyncio.wait_for(held.wait(), 3)
+                                    await select('code' if latest == 'debug' else latest)
+                                    if latest == 'debug':
+                                        pending.append(asyncio.create_task(select('debug')))
+                                        await asyncio.sleep(0)
+                                finally:
+                                    release.set()
+                                    results = await asyncio.gather(*pending, return_exceptions=True)
+                            self.assertEqual([value for value in results if isinstance(value, BaseException)], [])
+                            self.assertEqual(wb.step_editor.active_section, (task, step['step_id'], latest))
+                            self.assertEqual(tabs.value, latest)
+                            self.assertIs(wb.edit_controls['code'], code)
+                            self.assertEqual(wb.edit_controls['name'].value, 'Unsaved draft')
+                            self.assertEqual(app.repositories.steps.step(step['step_id'])['name'], 'Original')
+                            for css in ('tw-debug-drawer', 'tw-debug-runbar', 'tw-debug-inputs', 'tw-debug-log-panel'):
+                                self.assertEqual(sum(css in e.classes for e in client.elements.values()), 1, css)
+                            for css in ('tw-debug-column', 'tw-debug-session-toolbar', 'tw-step-debug-logs'):
+                                self.assertEqual(next(e for e in client.elements.values() if css in e.classes).visible,
+                                                 latest == 'debug', css)
+                            form = wb.step_editor.view['trial_form']
+                            await select('debug')
+                            self.assertIs(wb.step_editor.view['trial_form'], form)
+                            self.assertEqual(app.repositories.runs.list_runs(), [])
+                    try:
+                        asyncio.run(scenario())
+                    finally:
+                        client.delete()
+
+    def test_late_debug_build_cannot_change_another_step_or_task(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from nicegui.client import Client
+        from nicegui.page import page
+        from taskweave.application.service import Application
+        from taskweave.desktop.controller import DesktopController
+        for different_task in (False, True):
+            with self.subTest(different_task=different_task), tempfile.TemporaryDirectory() as home, Application(home) as app:
+                first_task = app.repositories.tasks.create_task('First task')['task_id']
+                second_task = app.repositories.tasks.create_task('Second task')['task_id'] if different_task else first_task
+                first = app.repositories.steps.save_step(first_task, {'name': 'First'})
+                second = app.repositories.steps.save_step(second_task, {'name': 'Second'})
+                client = Client(page('/late-debug-' + str(different_task)))
+                async def scenario():
+                    with client:
+                        controller = DesktopController(app)
+                        wb = Workbench(controller)
+                        await wb.navigate('editor', task_id=first_task, step_id=first['step_id'])
+                        tabs = wb.step_editor.view['workspace_tabs']
+                        held, release = asyncio.Event(), asyncio.Event()
+                        call = controller.call
+                        async def delayed(operation, **params):
+                            if operation == 'environment.list' and wb.step_id == first['step_id']:
+                                result = await call(operation, **params)
+                                held.set()
+                                await release.wait()
+                                return result
+                            return await call(operation, **params)
+                        async def select_old_debug():
+                            with client:
+                                await tabs._change_handlers[0](SimpleNamespace(value='debug'))
+                        with patch.object(controller, 'call', side_effect=delayed):
+                            pending = [asyncio.create_task(select_old_debug())]
+                            try:
+                                await asyncio.wait_for(held.wait(), 3)
+                                pending.append(asyncio.create_task(select_old_debug()))
+                                await asyncio.sleep(0)
+                                selected_environment = app.environments.save('New environment', {})['environment_id']
+                                await wb.navigate('editor', task_id=second_task, step_id=second['step_id'])
+                                wb.environment_id = selected_environment
+                                await wb.step_editor.view['open_debug']()
+                                current_tabs = wb.step_editor.view['workspace_tabs']
+                                await current_tabs._change_handlers[0](SimpleNamespace(value='code'))
+                                form = wb.step_editor.view['trial_form']
+                                code = wb.edit_controls['code']
+                                environment = wb.step_editor.view['trial_environment']
+                            finally:
+                                release.set()
+                                results = await asyncio.gather(*pending, return_exceptions=True)
+                        self.assertEqual([value for value in results if isinstance(value, BaseException)], [])
+                        self.assertEqual(wb.step_editor.active_section, (second_task, second['step_id'], 'code'))
+                        self.assertEqual(current_tabs.value, 'code')
+                        self.assertIs(wb.step_editor.view['trial_form'], form)
+                        self.assertIs(wb.step_editor.view['trial_environment'], environment)
+                        self.assertEqual(environment.value, selected_environment)
+                        self.assertEqual(wb.environment_id, selected_environment)
+                        self.assertIs(wb.edit_controls['code'], code)
+                        self.assertFalse(code.is_deleted)
+                        self.assertEqual(sum('tw-debug-drawer' in e.classes for e in client.elements.values()), 1)
+                        self.assertFalse(next(e for e in client.elements.values() if 'tw-debug-column' in e.classes).visible)
+                try:
+                    asyncio.run(scenario())
+                finally:
+                    client.delete()
+
+    def test_debug_build_failure_propagates_and_can_retry(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from nicegui.client import Client
+        from nicegui.page import page
+        from taskweave.application.service import Application
+        from taskweave.core.validation import TaskError
+        from taskweave.desktop.controller import DesktopController
+        with tempfile.TemporaryDirectory() as home, Application(home) as app:
+            task = app.repositories.tasks.create_task('Retry debug build')['task_id']
+            step = app.repositories.steps.save_step(task, {'name': 'Original'})
+            client = Client(page('/retry-debug-build'))
+            async def scenario():
+                with client:
+                    controller = DesktopController(app)
+                    wb = Workbench(controller)
+                    await wb.navigate('editor', task_id=task, step_id=step['step_id'])
+                    tabs = wb.step_editor.view['workspace_tabs']
+                    code = wb.edit_controls['code']
+                    wb.edit_controls['name'].value = 'Unsaved draft'
+                    call = controller.call
+                    failed = False
+                    async def fail_once(operation, **params):
+                        nonlocal failed
+                        if operation == 'environment.list' and not failed:
+                            failed = True
+                            raise TaskError('ENVIRONMENT_UNAVAILABLE')
+                        return await call(operation, **params)
+                    with patch.object(controller, 'call', side_effect=fail_once):
+                        with self.assertRaises(TaskError) as error:
+                            await tabs._change_handlers[0](SimpleNamespace(value='debug'))
+                        self.assertEqual(error.exception.code, 'ENVIRONMENT_UNAVAILABLE')
+                        await tabs._change_handlers[0](SimpleNamespace(value='debug'))
+                    self.assertEqual(wb.step_editor.active_section, (task, step['step_id'], 'debug'))
+                    self.assertEqual(sum('tw-debug-drawer' in e.classes for e in client.elements.values()), 1)
+                    self.assertIsNotNone(wb.step_editor.view['trial_form'])
+                    self.assertIs(wb.edit_controls['code'], code)
+                    self.assertEqual(wb.edit_controls['name'].value, 'Unsaved draft')
+                    self.assertEqual(app.repositories.steps.step(step['step_id'])['name'], 'Original')
+            try:
+                asyncio.run(scenario())
+            finally:
+                client.delete()
+
+    def test_restored_debug_tab_survives_scheduled_programmatic_tab_event(self):
+        from unittest.mock import patch
+        from nicegui import core
+        from nicegui.client import Client
+        from nicegui.page import page
+        from taskweave.application.service import Application
+        from taskweave.desktop.controller import DesktopController
+        with tempfile.TemporaryDirectory() as home, Application(home) as app:
+            task = app.repositories.tasks.create_task('Restore debug')['task_id']
+            step = app.repositories.steps.save_step(task, {'name': 'Original'})
+            client = Client(page('/restore-debug-scheduled-event'))
+            async def scenario():
+                with client, patch.object(core, 'loop', asyncio.get_running_loop()):
+                    controller = DesktopController(app)
+                    wb = Workbench(controller)
+                    wb.step_editor.active_section = (task, step['step_id'], 'debug')
+                    call = controller.call
+                    held, release = asyncio.Event(), asyncio.Event()
+                    async def delayed(operation, **params):
+                        if operation == 'environment.list':
+                            held.set()
+                            await release.wait()
+                        return await call(operation, **params)
+                    async def navigate():
+                        with client:
+                            await wb.navigate('editor', task_id=task, step_id=step['step_id'])
+                    with patch.object(controller, 'call', side_effect=delayed):
+                        opening = asyncio.create_task(navigate())
+                        try:
+                            await asyncio.wait_for(held.wait(), 3)
+                            await asyncio.sleep(0)
+                        finally:
+                            release.set()
+                            await opening
+                    await asyncio.sleep(0)
+                    self.assertEqual(wb.step_editor.active_section, (task, step['step_id'], 'debug'))
+                    self.assertEqual(wb.step_editor.view['workspace_tabs'].value, 'debug')
+                    self.assertTrue(next(e for e in client.elements.values() if 'tw-debug-column' in e.classes).visible)
+                    self.assertEqual(sum('tw-debug-drawer' in e.classes for e in client.elements.values()), 1)
+            try:
+                asyncio.run(scenario())
+            finally:
+                client.delete()
+
+    def test_debug_binding_refresh_failure_retries_without_duplicate_pollers(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from nicegui.client import Client
+        from nicegui.page import page
+        from taskweave.application.service import Application
+        from taskweave.core.validation import TaskError
+        from taskweave.desktop.controller import DesktopController
+        with tempfile.TemporaryDirectory() as home, Application(home) as app:
+            task = app.repositories.tasks.create_task('Retry debug bindings')['task_id']
+            step = app.repositories.steps.save_step(task, {'name': 'Original',
+                'input_schema': {'type': 'object', 'properties': {'key': {'type': 'string'}}},
+                'bindings': {'key': {'ref': {'source': 'environment', 'pointer': '/key'}}}})
+            client = Client(page('/retry-debug-bindings'))
+            async def scenario():
+                with client:
+                    controller = DesktopController(app)
+                    wb = Workbench(controller)
+                    await wb.navigate('editor', task_id=task, step_id=step['step_id'])
+                    tabs = wb.step_editor.view['workspace_tabs']
+                    call = controller.call
+                    failed = False
+                    async def fail_once(operation, **params):
+                        nonlocal failed
+                        if operation == 'environment.list' and wb.step_debug_panel.logs_area is not None and not failed:
+                            failed = True
+                            raise TaskError('ENVIRONMENT_UNAVAILABLE')
+                        return await call(operation, **params)
+                    with patch.object(controller, 'call', side_effect=fail_once):
+                        with self.assertRaises(TaskError) as error:
+                            await tabs._change_handlers[0](SimpleNamespace(value='debug'))
+                        self.assertEqual(error.exception.code, 'ENVIRONMENT_UNAVAILABLE')
+                        form = wb.step_editor.view['trial_form']
+                        await tabs._change_handlers[0](SimpleNamespace(value='debug'))
+                    self.assertEqual(wb.step_editor.timers, [])
+                    self.assertIs(wb.step_editor.view['trial_form'], form)
+                    self.assertEqual(sum('tw-debug-drawer' in e.classes for e in client.elements.values()), 1)
+                    self.assertEqual(wb.step_editor.active_section, (task, step['step_id'], 'debug'))
             try:
                 asyncio.run(scenario())
             finally:
@@ -828,8 +1324,8 @@ class StepEditorStateTests(unittest.TestCase):
         from taskweave.desktop.controller import DesktopController
 
         with tempfile.TemporaryDirectory() as home, Application(home) as app:
-            task = app.repo.create_task("autosave failure")
-            step = app.repo.save_step(task['task_id'], {
+            task = app.repositories.tasks.create_task("autosave failure")
+            step = app.repositories.steps.save_step(task['task_id'], {
                 'name': 'original',
                 'step_content': 'async def run(ctx, inputs):\n    return ctx.result(data=inputs)\n',
             })
@@ -842,8 +1338,8 @@ class StepEditorStateTests(unittest.TestCase):
                     workbench.controller.save_draft = AsyncMock(side_effect=TaskError('EDIT_CONFLICT'))
                     with self.assertRaises(TaskError):
                         await workbench.save_editor()
-                    self.assertEqual(app.repo.step(step['step_id'])['name'], 'original')
-                    self.assertEqual(workbench._editor_view('save_state').text, '保存失败，点击重试')
+                    self.assertEqual(app.repositories.steps.step(step['step_id'])['name'], 'original')
+                    self.assertEqual(workbench.edit_controls['name'].value, 'draft-after-failure')
                     self.assertTrue(workbench._step_editor_is_dirty())
             try:
                 asyncio.run(scenario())
@@ -858,11 +1354,11 @@ class StepEditorStateTests(unittest.TestCase):
         from taskweave.desktop.controller import DesktopController
 
         with tempfile.TemporaryDirectory() as home, Application(home) as app:
-            task = app.repo.create_task("late autosave")
-            first = app.repo.save_step(task['task_id'], {
+            task = app.repositories.tasks.create_task("late autosave")
+            first = app.repositories.steps.save_step(task['task_id'], {
                 'name': 'first', 'step_content': 'async def run(ctx, inputs):\n    return ctx.result(data=inputs)\n',
             })
-            second = app.repo.save_step(task['task_id'], {
+            second = app.repositories.steps.save_step(task['task_id'], {
                 'name': 'second', 'step_content': 'async def run(ctx, inputs):\n    return ctx.result(data=inputs)\n',
             })
             client = Client(page('/ui2-autosave-late'))
@@ -887,8 +1383,8 @@ class StepEditorStateTests(unittest.TestCase):
                     workbench._step_editor().view['save_state'] = new_state_control
                     release.set()
                     await pending
-                    self.assertEqual(app.repo.step(first['step_id'])['name'], 'first autosaved')
-                    self.assertEqual(app.repo.step(second['step_id'])['name'], 'second')
+                    self.assertEqual(app.repositories.steps.step(first['step_id'])['name'], 'first autosaved')
+                    self.assertEqual(app.repositories.steps.step(second['step_id'])['name'], 'second')
                     self.assertEqual(workbench.step_state.old_step['step_id'], second['step_id'])
                     self.assertEqual(new_state_control.text, 'second saved')
             try:
@@ -897,6 +1393,9 @@ class StepEditorStateTests(unittest.TestCase):
                 client.delete()
 
     def test_late_step_context_list_cannot_publish_into_next_editor(self):
+        from nicegui.client import Client
+        from nicegui.page import page
+        client = Client(page('/late-step-context-list'))
         async def scenario():
             from dataclasses import MISSING, fields
             from types import SimpleNamespace
@@ -928,20 +1427,38 @@ class StepEditorStateTests(unittest.TestCase):
             )
             context = StepEditorRenderContext(**required)
             editor = StepEditor(context.controller, state, lambda: identity["page_generation"])
-            rendering = asyncio.create_task(editor.render(context))
-            await entered.wait()
-            state.task_id, state.step_id = "task-b", "step-b"
-            state.generation += 1
-            identity["page_generation"] += 1
-            context_state.entries = ["current-b"]
-            context_state.ai_contexts = ["current-ai-b"]
-            release.set()
-            await rendering
+            async def render_with_client():
+                with client:
+                    await editor.render(context)
+            rendering = asyncio.create_task(render_with_client())
+            entering = asyncio.create_task(entered.wait())
+            try:
+                done, _ = await asyncio.wait({rendering, entering}, timeout=3,
+                                            return_when=asyncio.FIRST_COMPLETED)
+                if rendering in done:
+                    await rendering
+                self.assertTrue(entered.is_set(), 'Editor did not reach the context lookup within 3 seconds')
+                state.task_id, state.step_id = "task-b", "step-b"
+                state.generation += 1
+                identity["page_generation"] += 1
+                context_state.entries = ["current-b"]
+                context_state.ai_contexts = ["current-ai-b"]
+                release.set()
+                await asyncio.wait_for(rendering, 3)
+            finally:
+                release.set()
+                for pending in (rendering, entering):
+                    if not pending.done():
+                        pending.cancel()
+                await asyncio.gather(rendering, entering, return_exceptions=True)
 
             self.assertEqual(context_state.entries, ["current-b"])
             self.assertEqual(context_state.ai_contexts, ["current-ai-b"])
 
-        asyncio.run(scenario())
+        try:
+            asyncio.run(scenario())
+        finally:
+            client.delete()
 
     def test_step_editor_owns_pending_state_refresh_and_input_apply(self):
         async def scenario():
@@ -981,7 +1498,6 @@ class StepEditorStateTests(unittest.TestCase):
             result = await editor.mark_step_pending()
             self.assertEqual(result["step_id"], "step")
             self.assertEqual(state.old_step["name"], "Step")
-            self.assertEqual(editor.view["save_state"].text, "已保存 · 待确认")
             self.assertEqual(calls[-2][0], "props")
 
             await editor.refresh_trial_inputs(saved)

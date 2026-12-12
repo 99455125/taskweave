@@ -3,11 +3,10 @@
 import asyncio
 import json
 import threading
-import time
 from uuid import NAMESPACE_URL, uuid5
 
-from taskweave.core.validation import TaskError, fingerprint, pointer, validate
-from taskweave.core.flow_machine import FlowDecisionError, next_action, advance_after_action
+from taskweave.core.validation import TaskError, fingerprint
+from taskweave.core.flow_machine import CONTROL_BATCH_SIZE, FlowDecisionError, next_action, advance_after_action
 from taskweave.core.sequence_flow import machine_flow
 from taskweave.application.sequence_values import SequenceValues
 
@@ -21,14 +20,31 @@ class SequenceDriver:
         self.threads = {}
         self.run_locks = {}
         self.signals = {}
+        self.child_owners = {}
+        self.capacity_waiters = set()
+        self.capacity_revision = 0
+        self.unsubscribe = store.run_changes.subscribe(self._notify)
+
+    def _notify(self, changes):
+        # Called on the committing thread. Only touch the in-memory wait state.
+        with self.lock:
+            for kind, identity in changes:
+                if kind == 'capacity':
+                    self.capacity_revision += 1
+                    for owner in self.capacity_waiters:
+                        self.signals[owner].set()
+                if kind in {'run_state', 'capacity'}:
+                    owner = self.child_owners.get(identity)
+                    if owner is not None:
+                        self.signals[owner].set()
 
     def guard(self, sequence_run_id):
         with self.lock:
             return self.run_locks.setdefault(sequence_run_id, threading.RLock())
 
-    def wake(self, sequence_run_id):
+    def wake(self, sequence_run_id, *, existing_only=False):
         with self.lock:
-            if self.stopping.is_set():
+            if self.stopping.is_set() or (existing_only and sequence_run_id not in self.threads):
                 return
             signal = self.signals.setdefault(sequence_run_id, threading.Event())
             signal.set()
@@ -41,17 +57,18 @@ class SequenceDriver:
 
     def _run(self, sequence_run_id):
         while not self.stopping.is_set():
-            with self.lock:
-                self.signals[sequence_run_id].clear()
             self.advance(sequence_run_id)
             with self.lock:
                 if self.signals[sequence_run_id].is_set() and not self.stopping.is_set():
                     continue
                 self.threads.pop(sequence_run_id, None)
+                self.signals.pop(sequence_run_id, None)
+                self.child_owners = {child: owner for child, owner in self.child_owners.items()
+                                     if owner != sequence_run_id}
                 return
 
     def recover(self):
-        for row in self.use_cases.repository.list_runs():
+        for row in self.use_cases.repository.recoverable_runs():
             if row["status"] == "DELETING":
                 try:
                     self.use_cases._finish_delete(row["sequence_run_id"])
@@ -64,19 +81,33 @@ class SequenceDriver:
 
     def close(self):
         self.stopping.set()
+        self.unsubscribe()
         with self.lock:
             threads = list(self.threads.values())
+            for signal in self.signals.values():
+                signal.set()
         for thread in threads:
             thread.join()
 
     def _read_source(self, sequence_run, source, cursor=None):
         return SequenceValues(self.use_cases, sequence_run, cursor or sequence_run.get("cursor") or {}).source(source)
 
-    def _resolve(self, run, node, cursor):
+    def _resolve(self, run, node, cursor, *, execution_path=None):
         values = SequenceValues(self.use_cases, run, cursor)
-        inputs = {key: values.source(source) for key, source in node["inputs"].items()}
-        step_inputs = {sid: {key: values.source(source) for key, source in sources.items()}
-                       for sid, sources in node["step_inputs"].items()}
+        def resolve(sources, step_id=None):
+            mapped = {}
+            for field, source in sources.items():
+                try:
+                    mapped[field] = values.source(source)
+                except TaskError as error:
+                    if execution_path is not None:
+                        self.use_cases.repository.record_mapping_error(
+                            run["sequence_run_id"], execution_path, field, step_id, error.code)
+                    raise
+            return mapped
+
+        inputs = resolve(node["inputs"])
+        step_inputs = {sid: resolve(sources, sid) for sid, sources in node["step_inputs"].items()}
         inputs.update(run["snapshot"].get("node_inputs", {}).get(node["node_id"], {}))
         for sid, supplied in run["snapshot"].get("node_step_inputs", {}).get(node["node_id"], {}).items():
             step_inputs.setdefault(sid, {}).update(supplied)
@@ -103,7 +134,11 @@ class SequenceDriver:
             created = app.runs.runs.create_run(node["task_id"], inputs, app.registry.versions,
                                                node["environment_id"], defer_inputs=True, step_inputs=step_inputs,
                                                trial=current["snapshot"].get("mode") == "TRIAL")
-            app.repository.attach_child(owner, path, created["run_id"], inputs, step_inputs)
+            guided = bool(current["snapshot"].get("guided"))
+            if guided:
+                inputs = json.loads(created["inputs_json"])
+                step_inputs = json.loads(created["request_json"])["initial_step_inputs"]
+            app.repository.attach_child(owner, path, created["run_id"], inputs, step_inputs, guided=guided)
             app.repository.set_command_id(owner, path, str(uuid5(NAMESPACE_URL, f"taskweave:sequence:{owner}:{path}:start")))
             return created["run_id"]
 
@@ -114,15 +149,23 @@ class SequenceDriver:
             if any(item["severity"] == "error" for item in diagnostics):
                 raise TaskError("PLUGIN_LINT_FAILED")
 
+    def _observe_child(self, owner, run_id):
+        # Register before reading: the child can finish between the read and wait.
+        with self.lock:
+            self.child_owners[run_id] = owner
+        return self.use_cases.runs.stored(run_id)
+
     def _apply_command(self, sequence_run, command):
         app = self.use_cases
         owner = sequence_run["sequence_run_id"]
         path = command["execution_path"]
         member = next((item for item in sequence_run["nodes"] if item["execution_path"] == path), None)
-        if member is None or not member["run_id"]:
+        if member is None or not member["run_id"] or member["status"] == "WAITING_CONFIRMATION":
             raise TaskError("SEQUENCE_CHILD_NOT_READY")
         run_id = member["run_id"]
-        child = app.runs.stored(run_id)
+        child = self._observe_child(owner, run_id)
+        if child['status'] != 'RUNNING' and app.runs.coordinator.child_is_executing(run_id):
+            return  # The command stays pending until the cleanup notification.
         payload = command["payload"]
         command_id = command["id"]
         if command["kind"] == "inputs":
@@ -151,15 +194,22 @@ class SequenceDriver:
         transition = next_action(flow, previous,
                                  lambda binding, cursor: SequenceValues(app, run, cursor).read(binding),
                                  read_with_pending=lambda binding, cursor, visits: SequenceValues(app, run, cursor, visits).read(binding))
-        if not app.repository.commit_transition(run["sequence_run_id"], previous, transition):
-            raise TaskError("FLOW_CURSOR_CONFLICT")
+        if transition['instances'] or previous != transition['cursor']:
+            if not app.repository.commit_transition(run["sequence_run_id"], previous, transition):
+                raise TaskError("FLOW_CURSOR_CONFLICT")
         return transition, flow
 
     def advance(self, sequence_run_id):
         app, repo = self.use_cases, self.use_cases.repository
         linted = {}
+        with self.lock:
+            signal = self.signals.setdefault(sequence_run_id, threading.Event())
         try:
             while not self.stopping.is_set():
+                with self.lock:
+                    signal.clear()
+                    capacity_revision = self.capacity_revision
+                needs_capacity = False
                 # Plugin lint may be slow; keep pause/cancel available while
                 # it runs and recheck stop intent in the creation transaction.
                 preview = repo.get_run(sequence_run_id)
@@ -178,15 +228,17 @@ class SequenceDriver:
                     run = repo.get_run(sequence_run_id)
                     if run["status"] not in {"READY", "RUNNING"} or run["stop_intent"]:
                         return
-                    for command in repo.commands(sequence_run_id):
+                    for command in run['commands']:
                         try:
                             self._apply_command(run, command)
                         except TaskError as exc:
                             if exc.code == "EXECUTOR_CAPACITY":
+                                needs_capacity = True
                                 continue
                             repo.finish_command(sequence_run_id, command["id"], exc.code)
                             repo.set_node_status(sequence_run_id, command["execution_path"], "BLOCKED", exc.code)
-                    run = repo.get_run(sequence_run_id)
+                    if run['commands']:
+                        run = repo.get_run(sequence_run_id)
                     try:
                         transition, flow = self._decide(run)
                     except FlowDecisionError as exc:
@@ -200,35 +252,52 @@ class SequenceDriver:
                         return
                     actions = transition.get("actions") or ([transition["action"]] if transition.get("action") else [])
                     decision_errors = transition.get("errors", [])
-                    if not actions and decision_errors:
+                    # A parallel lane can consume the control budget while its
+                    # peer waits on a child. Drain local work before sleeping.
+                    control_batch_full = len(transition['instances']) >= CONTROL_BATCH_SIZE
+                    if not actions and decision_errors and not control_batch_full:
                         error = decision_errors[0]
                         repo.set_run_status(sequence_run_id, "BLOCKED", error["node_id"], error["error_code"],
                                             execution_path=error["execution_path"])
                         return
                     waiting, active, consumed = [], [], False
-                    run = repo.get_run(sequence_run_id)
+                    needs_lint = False
+                    if transition['instances'] or run['cursor'] != transition['cursor']:
+                        run = repo.get_run(sequence_run_id)
+                    members = {item['execution_path']: item for item in run['nodes']}
                     configurations = {node["node_id"]: node for node in run["snapshot"]["nodes"]}
                     for action in actions:
                         path = action["execution_path"]
                         config = configurations[action["step_id"]]
-                        repo.ensure_action(sequence_run_id, action, config["task_id"])
-                        member = next(item for item in repo.get_run(sequence_run_id)["nodes"] if item["execution_path"] == path)
+                        member = members.get(path)
+                        if member is None or member['task_id'] != config['task_id'] or member['node_id'] != action['step_id']:
+                            repo.ensure_action(sequence_run_id, action, config["task_id"])
+                            member = next(item for item in repo.get_run(sequence_run_id)["nodes"] if item["execution_path"] == path)
                         try:
                             if not member["run_id"]:
                                 if path not in linted:
                                     active.append(member)
+                                    needs_lint = True
                                     continue
                                 if linted[path] is not None:
                                     raise linted[path]
                                 if sum(item['run_id'] is not None for item in run['nodes']) >= 100_000:
                                     raise TaskError("SEQUENCE_INSTANCE_LIMIT_EXCEEDED")
-                                inputs, step_inputs = self._resolve(run, config, self._action_cursor(transition["cursor"], path))
+                                inputs, step_inputs = self._resolve(
+                                    run, config, self._action_cursor(transition["cursor"], path),
+                                    execution_path=path if run["snapshot"].get("guided") else None)
                                 self._create_child(run, {**config, "execution_path": path}, inputs, step_inputs)
                                 member = next(item for item in repo.get_run(sequence_run_id)["nodes"] if item["execution_path"] == path)
-                            child = app.runs.stored(member["run_id"])
+                            if member["status"] == "WAITING_CONFIRMATION":
+                                waiting.append((member, "WAITING_CONFIRMATION", None))
+                                continue
+                            child_id = member['run_id']
+                            child = self._observe_child(sequence_run_id, child_id)
                             status = child["status"]
                             if status == "SUCCEEDED":
                                 if not app.runs.coordinator.release_completed_run(member["run_id"]):
+                                    # A different trial may currently hold this shared scene.
+                                    needs_capacity = True
                                     active.append(member)
                                     continue
                                 if "actions" in transition:
@@ -237,6 +306,8 @@ class SequenceDriver:
                                     advanced = advance_after_action(flow, transition["cursor"], member["run_id"])
                                 if not repo.commit_transition(sequence_run_id, transition["cursor"], advanced):
                                     raise TaskError("FLOW_CURSOR_CONFLICT")
+                                with self.lock:
+                                    self.child_owners.pop(child_id, None)
                                 consumed = True
                                 break
                             if status == "READY":
@@ -245,8 +316,9 @@ class SequenceDriver:
                                 except TaskError as exc:
                                     if exc.code != "EXECUTOR_CAPACITY":
                                         raise
+                                    needs_capacity = True
                                 active.append(member)
-                            elif status == "RUNNING":
+                            elif status == "RUNNING" or app.runs.coordinator.child_is_executing(child_id):
                                 active.append(member)
                             elif status == "PAUSED":
                                 waiting.append((member, "WAITING_INPUT" if json.loads(child["request_json"]).get("waiting_input") else "PAUSED", None))
@@ -261,17 +333,34 @@ class SequenceDriver:
                     if consumed:
                         continue
                     for member, status, code in waiting:
-                        repo.set_node_status(sequence_run_id, member["execution_path"], status, code)
-                    if active or not actions or repo.commands(sequence_run_id):
+                        if member['status'] != status or member['error_code'] != code:
+                            repo.set_node_status(sequence_run_id, member["execution_path"], status, code)
+                    if active or not actions or control_batch_full or run['commands']:
                         current = active[0] if active else None
-                        repo.set_run_status(sequence_run_id, "RUNNING", current["node_id"] if current else None,
-                                            execution_path=current["execution_path"] if current else None)
+                        node_id = current['node_id'] if current else None
+                        path = current['execution_path'] if current else None
+                        if (run['status'], run['current_node_id'], run['current_execution_path'], run['error_code']) != ('RUNNING', node_id, path, None):
+                            repo.set_run_status(sequence_run_id, "RUNNING", node_id, execution_path=path)
                     else:
-                        rank = {"CANCELLED": 0, "BLOCKED": 1, "WAITING_INPUT": 2, "PAUSED": 3}
+                        rank = {"CANCELLED": 0, "BLOCKED": 1, "WAITING_INPUT": 2, "PAUSED": 3,
+                                "WAITING_CONFIRMATION": 4}
                         member, status, code = min(waiting, key=lambda item: rank[item[1]])
                         repo.set_run_status(sequence_run_id, status, member["node_id"], code, execution_path=member["execution_path"])
                         return
-                self.stopping.wait(.05)
+                if needs_lint or not actions or control_batch_full:
+                    continue
+                with self.lock:
+                    if self.stopping.is_set():
+                        return
+                    if needs_capacity:
+                        if capacity_revision != self.capacity_revision:
+                            continue
+                        self.capacity_waiters.add(sequence_run_id)
+                try:
+                    signal.wait()
+                finally:
+                    with self.lock:
+                        self.capacity_waiters.discard(sequence_run_id)
         except Exception as exc:
             try:
                 repo.set_run_status(sequence_run_id, "BLOCKED", error_code=getattr(exc, "code", type(exc).__name__))

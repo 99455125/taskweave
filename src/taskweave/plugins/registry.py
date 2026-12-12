@@ -30,7 +30,7 @@ class Registry:
             try:
                 Version(m["package_version"])
                 if Version(__version__) not in SpecifierSet(
-                    m.get("core_requires", ">=0.1,<1")
+                    m.get("core_requires", ">=0.0.1,<1")
                 ):
                     raise TaskError("PLUGIN_CORE_INCOMPATIBLE", name)
             except (InvalidVersion, InvalidSpecifier, KeyError) as exc:

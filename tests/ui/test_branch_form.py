@@ -13,10 +13,10 @@ from taskweave.desktop.components.flow_branches import split_branches
 class BranchFormTests(unittest.TestCase):
     def setUp(self):
         self.client = Client(page('/branch-form'))
-        self.node = {'id': 'branch', 'kind': 'if',
-                     'condition': {'op': 'eq', 'left': {'literal': 1}, 'right': {'literal': 1}},
-                     'then': {'id': 'yes', 'kind': 'sequence', 'children': []},
-                     'else': {'id': 'fallback', 'kind': 'sequence', 'children': []},
+        self.node = {'id': 'branch', 'kind': 'if', 'name': '条件分支', 'parallel': False,
+                     'cases': [{'id': 'then', 'name': '分支 1', 'condition': {'op': 'eq', 'left': {'literal': 1}, 'right': {'literal': 1}},
+                     'body': {'id': 'yes', 'kind': 'sequence', 'children': []}}],
+                     'default': {'id': 'else', 'name': '否则', 'body': {'id': 'fallback', 'kind': 'sequence', 'children': []}},
                      'outputs': {'status': {'then': {'literal': 'matched'}, 'else': {'literal': 'default'}}}}
 
     def tearDown(self):
@@ -43,12 +43,12 @@ class BranchFormTests(unittest.TestCase):
         cases, fallback = split_branches(form.value())
         self.assertEqual(len(cases), 2)
         self.assertEqual(cases[1]['values']['status'], {'literal': 'second'})
-        self.assertEqual(fallback, self.node['else'])
+        self.assertEqual(fallback, self.node['default']['body'])
         self.assertEqual(form.value(), form.value(), 'Reading a draft must not change structural IDs')
 
-    def test_legacy_node_named_fallback_keeps_distinct_output_values(self):
+    def test_node_named_fallback_keeps_distinct_output_values(self):
         self.node['id'] = 'fallback'
-        self.node['else']['id'] = 'default-path'
+        self.node['default']['body']['id'] = 'default-path'
         form = self.form()
         self.assertEqual(form.value(), self.node)
 
@@ -75,7 +75,7 @@ class BranchFormTests(unittest.TestCase):
         self.assertEqual(cases[1]['values']['status'], {'literal': 'matched'})
 
     def test_remove_branch_protects_nonempty_path_and_last_condition(self):
-        self.node['then']['children'] = [{'id': 'a', 'kind': 'action', 'step_id': 'a'}]
+        self.node['cases'][0]['body']['children'] = [{'id': 'a', 'kind': 'action', 'step_id': 'a'}]
         form = self.form()
         with self.client:
             form.add_case()
@@ -95,17 +95,17 @@ class BranchFormTests(unittest.TestCase):
         with self.assertRaises(TaskError):
             form.value()
         row = form.mappings[-1]
-        row['name'].set_value('contract_id')
+        row['name'].set_value('record_id')
         for field in row['values'].values():
             field.source.set_value('literal')
-            field.literal.set_value('"DEMO-002"')
-        self.assertEqual(form.value()['outputs']['contract_id']['else'], {'literal': 'DEMO-002'})
+            field.literal.set_value('"ITEM-002"')
+        self.assertEqual(form.value()['outputs']['record_id']['else'], {'literal': 'ITEM-002'})
         with self.client:
             form.remove_mapping(row)
         self.assertEqual(form.value(), original)
         self.assertEqual(self.node, original)
 
-    def test_move_destinations_exclude_else_if_wrapper_sequences(self):
+    def test_move_destinations_include_each_case_body_and_default_body(self):
         from taskweave.desktop.components.branch_form import branch_sequence_targets
         form = self.form()
         with self.client:
@@ -116,6 +116,6 @@ class BranchFormTests(unittest.TestCase):
         node = form.value()
         flow = {'version': 2, 'root': {'id': 'root', 'kind': 'sequence', 'children': [node]}}
         targets = dict(branch_sequence_targets(flow))
-        self.assertNotIn(node['else']['id'], targets)
-        self.assertIn(node['else']['children'][0]['then']['id'], targets)
-        self.assertTrue(targets[self.node['else']['id']].endswith('否则'))
+        self.assertEqual(set(targets), {'root', node['default']['body']['id'],
+                                        *(case['body']['id'] for case in node['cases'])})
+        self.assertTrue(targets[self.node['default']['body']['id']].endswith('否则'))

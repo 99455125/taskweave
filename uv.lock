@@ -2894,6 +2894,18 @@ wheels = [
 ]
 
 [[package]]
+name = "redis"
+version = "6.4.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "async-timeout", marker = "python_full_version < '3.11.3'" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/0d/d6/e8b92798a5bd67d659d51a18170e91c16ac3b59738d91894651ee255ed49/redis-6.4.0.tar.gz", hash = "sha256:b01bc7282b8444e28ec36b261df5375183bb47a07eb9c603f284e89cbc5ef010", size = 4647399, upload-time = "2025-08-07T08:10:11.441Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/e8/02/89e2ed7e85db6c93dfa9e8f691c5087df4e3551ab39081a4d7c6d1f90e05/redis-6.4.0-py3-none-any.whl", hash = "sha256:f0544fa9604264e9464cdf4814e7d4830f74b165d52f2a330a760a88dd248b7f", size = 279847, upload-time = "2025-08-07T08:10:09.84Z" },
+]
+
+[[package]]
 name = "referencing"
 version = "0.37.0"
 source = { registry = "https://pypi.org/simple" }
@@ -3309,7 +3321,7 @@ wheels = [
 
 [[package]]
 name = "taskweave"
-version = "0.1.0"
+version = "0.0.1"
 source = { editable = "." }
 dependencies = [
     { name = "certifi" },
@@ -3318,11 +3330,11 @@ dependencies = [
 ]
 
 [package.optional-dependencies]
-baota-dashboard = [
-    { name = "taskweave-baota-dashboard" },
-]
 browser = [
     { name = "taskweave-playwright" },
+]
+bt-panel = [
+    { name = "taskweave-bt-panel" },
 ]
 database = [
     { name = "taskweave-tidb" },
@@ -3343,6 +3355,9 @@ gui = [
 mcp = [
     { name = "mcp" },
 ]
+miniprogram = [
+    { name = "taskweave-miniprogram" },
+]
 nacos = [
     { name = "taskweave-nacos" },
 ]
@@ -3355,6 +3370,9 @@ pdf = [
 process = [
     { name = "taskweave-process" },
 ]
+redis = [
+    { name = "taskweave-redis" },
+]
 ssh = [
     { name = "taskweave-ssh" },
 ]
@@ -3364,11 +3382,11 @@ uniapp = [
 utility = [
     { name = "taskweave-utility" },
 ]
-wechat-dev = [
-    { name = "taskweave-wechat-dev" },
-]
 wordpress = [
     { name = "taskweave-wordpress" },
+]
+xxl-job = [
+    { name = "taskweave-xxl-job" },
 ]
 
 [package.dev-dependencies]
@@ -3387,32 +3405,34 @@ requires-dist = [
     { name = "nicegui", marker = "extra == 'gui'", specifier = ">=3,<4" },
     { name = "packaging", specifier = ">=24,<27" },
     { name = "pywebview", marker = "extra == 'gui'", specifier = ">=6,<7" },
-    { name = "taskweave-baota-dashboard", marker = "extra == 'baota-dashboard'", editable = "plugins/baota_dashboard" },
+    { name = "taskweave-bt-panel", marker = "extra == 'bt-panel'", editable = "plugins/bt_panel" },
     { name = "taskweave-dataset", marker = "extra == 'dataset'", editable = "plugins/dataset" },
     { name = "taskweave-excel", marker = "extra == 'excel'", editable = "plugins/excel" },
     { name = "taskweave-file", marker = "extra == 'files'", editable = "plugins/file" },
+    { name = "taskweave-miniprogram", marker = "extra == 'miniprogram'", editable = "plugins/miniprogram" },
     { name = "taskweave-nacos", marker = "extra == 'nacos'", editable = "plugins/nacos" },
     { name = "taskweave-ocr", marker = "extra == 'ocr'", editable = "plugins/ocr" },
     { name = "taskweave-pdf", marker = "extra == 'pdf'", editable = "plugins/pdf" },
     { name = "taskweave-playwright", marker = "extra == 'browser'", editable = "plugins/playwright" },
     { name = "taskweave-process", marker = "extra == 'process'", editable = "plugins/process" },
+    { name = "taskweave-redis", marker = "extra == 'redis'", editable = "plugins/redis" },
     { name = "taskweave-ssh", marker = "extra == 'ssh'", editable = "plugins/ssh" },
     { name = "taskweave-tidb", marker = "extra == 'database'", editable = "plugins/tidb" },
     { name = "taskweave-uniapp", marker = "extra == 'uniapp'", editable = "plugins/uniapp" },
     { name = "taskweave-utility", marker = "extra == 'utility'", editable = "plugins/utility" },
-    { name = "taskweave-wechat-dev", marker = "extra == 'wechat-dev'", editable = "plugins/wechat_dev" },
     { name = "taskweave-wordpress", marker = "extra == 'wordpress'", editable = "plugins/wordpress" },
+    { name = "taskweave-xxl-job", marker = "extra == 'xxl-job'", editable = "plugins/xxl_job" },
 ]
-provides-extras = ["browser", "ocr", "database", "utility", "files", "pdf", "dataset", "excel", "process", "ssh", "baota-dashboard", "nacos", "wordpress", "uniapp", "wechat-dev", "gui", "mcp"]
+provides-extras = ["browser", "ocr", "database", "redis", "utility", "files", "pdf", "dataset", "excel", "process", "ssh", "bt-panel", "nacos", "xxl-job", "wordpress", "uniapp", "miniprogram", "gui", "mcp"]
 
 [package.metadata.requires-dev]
 build = [{ name = "pyinstaller", specifier = ">=6.11,<7" }]
 test-pdf = [{ name = "pypdf", specifier = ">=6,<7" }]
 
 [[package]]
-name = "taskweave-baota-dashboard"
+name = "taskweave-bt-panel"
 version = "0.1.0"
-source = { editable = "plugins/baota_dashboard" }
+source = { editable = "plugins/bt_panel" }
 dependencies = [
     { name = "cryptography" },
     { name = "httpx" },
@@ -3450,6 +3470,17 @@ requires-dist = [
 name = "taskweave-file"
 version = "0.1.0"
 source = { editable = "plugins/file" }
+
+[[package]]
+name = "taskweave-miniprogram"
+version = "0.1.0"
+source = { editable = "plugins/miniprogram" }
+dependencies = [
+    { name = "taskweave-process" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "taskweave-process" }]
 
 [[package]]
 name = "taskweave-nacos"
@@ -3519,6 +3550,17 @@ version = "0.1.0"
 source = { editable = "plugins/process" }
 
 [[package]]
+name = "taskweave-redis"
+version = "0.1.0"
+source = { editable = "plugins/redis" }
+dependencies = [
+    { name = "redis" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "redis", specifier = ">=6.4,<7" }]
+
+[[package]]
 name = "taskweave-ssh"
 version = "0.1.0"
 source = { editable = "plugins/ssh" }
@@ -3577,17 +3619,6 @@ dependencies = [
 requires-dist = [{ name = "tzdata", marker = "sys_platform == 'win32'" }]
 
 [[package]]
-name = "taskweave-wechat-dev"
-version = "0.1.0"
-source = { editable = "plugins/wechat_dev" }
-dependencies = [
-    { name = "taskweave-process" },
-]
-
-[package.metadata]
-requires-dist = [{ name = "taskweave-process" }]
-
-[[package]]
 name = "taskweave-wordpress"
 version = "0.1.0"
 source = { editable = "plugins/wordpress" }
@@ -3599,10 +3630,21 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
-    { name = "taskweave", specifier = ">=0.1,<1" },
+    { name = "taskweave", specifier = ">=0.0.1,<1" },
     { name = "taskweave-process", specifier = ">=0.1,<1" },
     { name = "taskweave-ssh", specifier = ">=0.1,<1" },
 ]
+
+[[package]]
+name = "taskweave-xxl-job"
+version = "0.1.0"
+source = { editable = "plugins/xxl_job" }
+dependencies = [
+    { name = "httpx" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "httpx", specifier = ">=0.28,<0.29" }]
 
 [[package]]
 name = "tinycss2"

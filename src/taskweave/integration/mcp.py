@@ -1,6 +1,7 @@
 """Optional official MCP stdio transport; stdout contains protocol messages only."""
 import asyncio
 import json
+from taskweave import __version__
 from taskweave.core.validation import TaskError
 from taskweave.infrastructure.agent_connection import AgentClient
 from taskweave.integration.tools import tool_definitions, invoke
@@ -27,7 +28,7 @@ def build_server(home=None):
         except TaskError as exc:
             return types.CallToolResult(is_error=True, content=[types.TextContent(type='text', text=json.dumps({'error': exc.document()}, ensure_ascii=False))])
 
-    return Server('TaskWeave', version='0.1.0', instructions='Discover summaries, describe selected contracts, then author/execute. Read acceptance evidence; human decides in the workbench.',
+    return Server('TaskWeave', version=__version__, instructions='Discover summaries, describe selected contracts, then author/execute. Read acceptance evidence; human decides in the workbench.',
                   on_list_tools=listing, on_call_tool=calling,
                   get_tool_input_schema=lambda name: next((item['parameters'] for item in definitions if item['name'] == name), None))
 

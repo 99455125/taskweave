@@ -14,7 +14,7 @@ class CanvasEditingTests(unittest.TestCase):
         self.app = Application(self.home.name)
         self.addCleanup(self.home.cleanup)
         self.addCleanup(self.app.close)
-        self.task = self.app.repo.create_task('canvas')['task_id']
+        self.task = self.app.repositories.tasks.create_task('canvas')['task_id']
         self.a = self.app.steps.save(self.task, {'name': 'producer'})
         self.b = self.app.steps.save(self.task, {'name': 'consumer'})
 

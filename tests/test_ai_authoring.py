@@ -5,7 +5,7 @@ import json
 import threading
 from taskweave.core.ports import ModelReply, ToolCall
 from taskweave.core.validation import TaskError
-from taskweave.infrastructure.storage import uid
+from taskweave.infrastructure.sqlite_storage import uid
 from taskweave.infrastructure.model import HttpModel
 
 SOURCE = "async def run(ctx, inputs):\n    return ctx.result(data=inputs)\n"
@@ -18,7 +18,7 @@ class AiAuthoringTests(CoreFixture):
         step = self.step(
             task,
             bad,
-            capabilities=["demo.echo", "text.upper"],
+            capabilities=["fixture.echo", "text.upper"],
             step_description="Return the inputs",
         )
         trial = self.app.trial_step(step["step_id"], {}, uid())
@@ -27,7 +27,7 @@ class AiAuthoringTests(CoreFixture):
         feedback = self.app.export_feedback(done["attempts"][0]["attempt_id"])
         model = ScriptedModel(
             [
-                ModelReply(tool_calls=(ToolCall("call1", "demo.echo", {"sample": 1}),)),
+                ModelReply(tool_calls=(ToolCall("call1", "fixture.echo", {"sample": 1}),)),
                 ModelReply(SOURCE, "Use the input"),
             ]
         )
@@ -37,11 +37,11 @@ class AiAuthoringTests(CoreFixture):
                 step["step_id"], step["content_hash"], feedback=feedback
             )
         )
-        self.assertEqual(self.app.repo.step(step["step_id"])["step_content"], bad)
+        self.assertEqual(self.app.repositories.steps.step(step["step_id"])["step_content"], bad)
         prompt = json.dumps(model.messages)
         self.assertIn("text.upper", prompt)
-        self.assertIn("demo.echo", prompt)
-        edited = self.app.repo.save_step(
+        self.assertIn("fixture.echo", prompt)
+        edited = self.app.repositories.steps.save_step(
             task,
             {**step, "step_content": proposal["proposed_content"]},
             step["step_id"],
@@ -64,9 +64,9 @@ class AiAuthoringTests(CoreFixture):
         self.assertEqual(imported["validation_state"], "DRAFT")
         self.app.confirm_step_manual(step['step_id'], step['content_hash'])
         run = self.app.create_run(task, {"password": "local-test-value"})
-        self.assertEqual(json.loads(self.app.repo.run(run['run_id'])['input_summary_json'])['password'], '[REDACTED]')
-        environment = self.app.repo.save_environment("local", {"token": "local-test-token"})
-        self.assertEqual(self.app.repo.environment(environment['environment_id'])[0]['token'], 'local-test-token')
+        self.assertEqual(json.loads(self.app.repositories.runs.run(run['run_id'])['input_summary_json'])['password'], '[REDACTED]')
+        environment = self.app.repositories.environments.save_environment("local", {"token": "local-test-token"})
+        self.assertEqual(self.app.repositories.environments.environment(environment['environment_id'])[0]['token'], 'local-test-token')
         from taskweave.infrastructure.privacy import redact
 
         self.assertEqual(
@@ -76,12 +76,12 @@ class AiAuthoringTests(CoreFixture):
 
     def test_ai_write_tool_and_undeclared_capability_rejected(self):
         task = self.task()
-        step = self.step(task, capabilities=["demo.echo"])
-        self.app.registry.tools["demo.echo"].spec = replace(
-            self.app.registry.tools["demo.echo"].spec, effect="WRITE"
+        step = self.step(task, capabilities=["fixture.echo"])
+        self.app.registry.tools["fixture.echo"].spec = replace(
+            self.app.registry.tools["fixture.echo"].spec, effect="WRITE"
         )
         self.app.authoring.model = ScriptedModel(
-            [ModelReply(tool_calls=(ToolCall("c", "demo.echo", {}),))]
+            [ModelReply(tool_calls=(ToolCall("c", "fixture.echo", {}),))]
         )
         with self.assertRaisesRegex(TaskError, "AUTHORING_WRITE_REQUIRES_TRIAL"):
             asyncio.run(
@@ -101,7 +101,7 @@ class AiAuthoringTests(CoreFixture):
             asyncio.run(
                 self.app.authoring.generate(step["step_id"], step["content_hash"])
             )
-        self.assertEqual(self.app.repo.step(step["step_id"])["step_content"], SOURCE)
+        self.assertEqual(self.app.repositories.steps.step(step["step_id"])["step_content"], SOURCE)
 
     def test_model_http_adapter_uses_local_gateway(self):
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -162,18 +162,18 @@ class AiAuthoringTests(CoreFixture):
         step = self.step(
             task,
             'async def run(ctx, inputs):\n    raise ValueError("expected failure")\n',
-            capabilities=["demo.echo"],
+            capabilities=["fixture.echo"],
         )
         plugin = self.app.registry.plugins[0]
         plugin.authoring = lambda selected: AuthoringContribution(
-            "demo", context_provider_ids=("demo.page",)
+            "fixture", context_provider_ids=("fixture.page",)
         )
         from taskweave.core.ports import ContextCollection
         plugin.collect_context = AsyncMock(
-            return_value=ContextCollection((ContextItem("text", "text/plain", "page title", "demo.page"),))
+            return_value=ContextCollection((ContextItem("text", "text/plain", "page title", "fixture.page"),))
         )
         items = asyncio.run(
-            self.app.authoring.collect_context(step["step_id"], "demo.page")
+            self.app.authoring.collect_context(step["step_id"], "fixture.page")
         )
         self.assertEqual(items["items"][0]["content"], "page title")
         with self.assertRaises(TaskError):

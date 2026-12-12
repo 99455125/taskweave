@@ -1,8 +1,8 @@
-"""TiDB action and context assembly; legacy database imports remain available."""
+"""TiDB action and context assembly."""
 import asyncio
 import json
 from taskweave.plugins.sdk import AuthoringContribution, CapabilitySpec, ContextCollection, ContextItem, ContextView, PluginError
-from .database import configuration, select_sql, wire_value, query_database
+from . import database
 
 
 class DatabaseAction:
@@ -20,15 +20,15 @@ class DatabaseAction:
         self.spec = CapabilitySpec('tidb.' + operation, {'query': '参数化只读查询，返回可展示的表格和查询信息', 'describe_table': '读取表字段、类型、默认值与注释', 'test_connection': '测试数据库连接，返回版本与当前数据库'}[operation], {'type': 'object', 'properties': props, 'required': required, 'additionalProperties': False}, output, 'READ', timeout_ms=65000, retry_safe=True)
 
     async def preflight(self, ctx, inputs):
-        configuration(ctx)
-        if self.operation == 'query': select_sql(inputs['sql'])
+        database.configuration(ctx)
+        if self.operation == 'query': database.select_sql(inputs['sql'])
         return []
 
     async def execute(self, ctx, inputs):
-        config = configuration(ctx)
+        config = database.configuration(ctx)
         if ctx.cancelled(): raise PluginError('CANCELLED')
         if self.operation == 'query':
-            sql = inputs['sql']; select_sql(sql)
+            sql = inputs['sql']; database.select_sql(sql)
             params = inputs.get('params', [])
             title = inputs.get('title', '查询结果')
         elif self.operation == 'describe_table':
@@ -38,7 +38,7 @@ class DatabaseAction:
         else:
             sql = 'SELECT VERSION() AS version, DATABASE() AS database_name'
             params = []; title = '连接信息'
-        return await asyncio.to_thread(query_database, config, sql, params, title, min(inputs.get('max_rows', config['max_rows']), config['max_rows']))
+        return await asyncio.to_thread(database.query_database, config, sql, params, title, min(inputs.get('max_rows', config['max_rows']), config['max_rows']))
 
     async def verify(self, ctx, inputs, output): return []
 
@@ -46,7 +46,7 @@ class DatabaseAction:
 class TiDBPlugin:
     def manifest(self):
         variables = [('connection_url', 'string', False, '可选 mysql://账号:密码@主机:4000/数据库；也可分项配置'), ('host', 'string', False, '数据库主机；不用连接串时必填'), ('port', 'integer', False, '端口，默认 4000'), ('database', 'string', False, '数据库名称；不用连接串时必填'), ('username', 'string', False, '数据库账号；不用连接串时必填'), ('password', 'string', False, '数据库密码，本地变量配置'), ('tls', 'boolean', False, 'TLS，默认 true；本地未启用 TLS 的数据库可设置 false'), ('ssl_ca', 'string', False, '可选 CA 证书路径'), ('timeout_seconds', 'integer', False, '连接及读写超时，默认 15 秒，最大 60'), ('max_rows', 'integer', False, '最多保存行数，默认 1000，最大 10000')]
-        return {'id': 'tidb', 'api_version': 1, 'package_version': '0.2.0', 'core_requires': '>=0.1,<1', 'context_requests': {'tidb.schema': {'type': 'object', 'properties': {'table': {'type': 'string'}, 'database': {'type': 'string'}}, 'required': ['table'], 'x-taskweave-context-form': {'rows': [['$provider', '$session', {'field': 'table', 'width': 2}, 'database', '$preview']]}, 'x-taskweave-context-view': {'default': True}}}, 'config_variables': [{'key': 'tidb_' + key, 'type': kind, 'required': required, 'description': description} for key, kind, required, description in variables]}
+        return {'id': 'tidb', 'api_version': 1, 'package_version': '0.2.0', 'core_requires': '>=0.0.1,<1', 'context_requests': {'tidb.schema': {'type': 'object', 'properties': {'table': {'type': 'string'}, 'database': {'type': 'string'}}, 'required': ['table'], 'x-taskweave-context-form': {'rows': [['$provider', '$session', {'field': 'table', 'width': 2}, 'database', '$preview']]}, 'x-taskweave-context-view': {'default': True}}}, 'config_variables': [{'key': 'tidb_' + key, 'type': kind, 'required': required, 'description': description} for key, kind, required, description in variables]}
     def actions(self):
         from .execution import ExecuteSQL
         return {**{'tidb.' + op: DatabaseAction(op) for op in ('query', 'describe_table', 'test_connection')}, 'tidb.execute_sql': ExecuteSQL()}

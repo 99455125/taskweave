@@ -152,3 +152,54 @@ class TrialInputDraftTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ManualPriorityFormTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        from nicegui.client import Client
+        from nicegui.page import page
+        self.client = Client(page('/manual-priority-forms'))
+        self.addCleanup(self.client.delete)
+        self.task_schema = {'type': 'object', 'properties': {'final_action': {'type': 'string', 'default': 'task-default'}}}
+        self.step = {'step_id': 'step', 'name': 'Step', 'bindings': {},
+                     'input_schema': {'type': 'object', 'properties': {'final_action': {'type': 'string', 'default': 'save'}}}}
+
+    async def test_trial_form_preserves_explicit_equal_default_without_promoting_rendered_values(self):
+        import json
+        from taskweave.desktop.components.trial_inputs import TrialInputPanel
+        async def call(op, **kwargs):
+            return {'input_schema_json': json.dumps(self.task_schema)} if op == 'task.get' else []
+        environment = SimpleNamespace(value=None, on_value_change=lambda _: None)
+        with self.client:
+            form = await TrialInputPanel(SimpleNamespace(call=call), lambda: 'task', str).render(self.step, environment)
+            draft = form.input_draft
+            self.assertEqual(draft.task.explicit_values(), {})
+            self.assertEqual(draft.step.explicit_values(), {})
+            form.task_form.controls['final_action'][1].value = 'submit'
+            self.assertEqual(form.step_form.controls['final_action'][1].value, 'submit')
+            self.assertEqual(draft.step.explicit_values(), {})
+            self.assertEqual(form.values()['final_action'], 'submit')
+            form.step_form.controls['final_action'][1].value = 'save'
+            self.assertEqual(form.values()['final_action'], 'save')
+            self.assertEqual(draft.step.explicit_values(), {'final_action': 'save'})
+            form.task_form.controls['final_action'][1].value = 'another-task-value'
+            self.assertEqual(form.values()['final_action'], 'save')
+            await form.replace(None, draft.task.explicit_values(), draft.step.explicit_values())
+            self.assertEqual(form.values()['final_action'], 'save')
+
+    async def test_startup_form_tracks_inherited_values_without_saving_them_as_step_edits(self):
+        from taskweave.desktop.components.startup_inputs import StartupInputs
+        form = StartupInputs(SimpleNamespace())
+        with self.client:
+            await form.render([self.step], SimpleNamespace(value=None, on_value_change=lambda _: None),
+                              task_schema=self.task_schema, environments=[])
+            self.assertEqual(form.task_values(), {})
+            self.assertEqual(form.step_values(), {})
+            form.task_form.controls['final_action'][1].value = 'submit'
+            self.assertEqual(form.step_forms['step'].controls['final_action'][1].value, 'submit')
+            self.assertEqual(form.task_values(), {'final_action': 'submit'})
+            self.assertEqual(form.step_values(), {})
+            form.step_forms['step'].controls['final_action'][1].value = 'save'
+            self.assertEqual(form.step_values(), {'step': {'final_action': 'save'}})
+            form.task_form.controls['final_action'][1].value = 'another-task-value'
+            self.assertEqual(form.step_values(), {'step': {'final_action': 'save'}})

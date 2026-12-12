@@ -34,19 +34,16 @@ def _single_trial_flow(run):
     return {'version': 2, 'root': root} if root is not None else None
 
 
-def render_debug_paths(run, steps):
+def render_debug_paths(run):
     """Render a collapsed path view from this run's frozen definition and records."""
     snapshot = json.loads(run['definition_json'])
-    definition = snapshot.get('steps', steps)
+    definition = snapshot['steps']
     request = json.loads(run.get('request_json') or '{}')
     single_trial = run.get('mode') == 'TRIAL' and not request.get('flow_trial')
     if single_trial:
         flow = _single_trial_flow(run)
     else:
-        flow = snapshot.get('flow') or {'version': 2, 'root': {
-            'id': 'main', 'kind': 'sequence', 'children': [
-                {'id': step['step_id'], 'kind': 'action', 'step_id': step['step_id']}
-                for step in definition]}}
+        flow = snapshot['flow']
 
     with ui.expansion('实际执行路径', icon='route', value=False).classes('w-full') as panel:
         if flow is None:

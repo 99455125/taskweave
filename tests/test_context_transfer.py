@@ -1,6 +1,7 @@
 import tempfile
 import unittest
-from taskweave.infrastructure.repository import Repository
+from taskweave.infrastructure.sqlite_storage import SQLiteStorage
+from taskweave.infrastructure.repositories import build_sqlite_repositories
 from taskweave.core.validation import TaskError
 
 
@@ -8,12 +9,12 @@ class ContextTransferTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.repo = Repository(self.tmp.name)
-        self.contexts = self.repo.repositories.step_contexts
-        self.task = self.repo.create_task('T')
-        self.source = self.repo.save_step(self.task['task_id'], {'action_id': 'demo.noop', 'step_content': 'pass'})
-        self.target = self.repo.save_step(self.task['task_id'], {'action_id': 'demo.noop', 'step_content': 'pass'})
-        self.group = self.contexts.save_step_context_batch(self.source['step_id'], None, None, 'demo.page', 'Source', 'group notes', [
+        self.repo = build_sqlite_repositories(SQLiteStorage(self.tmp.name))
+        self.contexts = self.repo.step_contexts
+        self.task = self.repo.tasks.create_task('T')
+        self.source = self.repo.steps.save_step(self.task['task_id'], {'action_id': 'fixture.noop', 'step_content': 'pass'})
+        self.target = self.repo.steps.save_step(self.task['task_id'], {'action_id': 'fixture.noop', 'step_content': 'pass'})
+        self.group = self.contexts.save_step_context_batch(self.source['step_id'], None, None, 'fixture.page', 'Source', 'group notes', [
             {'capture': {'items': [{'content': str(n)}], 'views': [{'title': str(n)}]}, 'request': {'n': n}, 'include_view': False, 'label': f'item {n}', 'operation_notes': 'notes', 'send_preview': True, 'source_page': 'trial_feedback', 'source_session_id': 'session', 'captured_at': '2026-01-01'} for n in range(3)])['group']
 
     def transfer(self, **kwargs):
@@ -39,7 +40,7 @@ class ContextTransferTests(unittest.TestCase):
         self.assertEqual([c['order_index'] for c in source['captures']], [0])
 
     def test_stale_target_and_invalid_selection_are_atomic(self):
-        target = self.contexts.create_step_context_group(self.target['step_id'], 'demo.page', 'D')
+        target = self.contexts.create_step_context_group(self.target['step_id'], 'fixture.page', 'D')
         before = self.contexts.list_step_contexts(self.source['step_id'])
         with self.assertRaises(TaskError) as error:
             self.transfer(target_context_id=target['context_id'], target_expected_revision=9)
@@ -53,8 +54,8 @@ class ContextTransferTests(unittest.TestCase):
         self.assertEqual(len(result['target_group']['captures']), 2)
 
     def test_cross_task_rejected(self):
-        other = self.repo.create_task('Other')
-        self.target = self.repo.save_step(other['task_id'], {'action_id': 'demo.noop', 'step_content': 'pass'})
+        other = self.repo.tasks.create_task('Other')
+        self.target = self.repo.steps.save_step(other['task_id'], {'action_id': 'fixture.noop', 'step_content': 'pass'})
         with self.assertRaises(TaskError):
             self.transfer()
         self.assertEqual(self.contexts.list_step_contexts(self.target['step_id']), [])
@@ -63,7 +64,7 @@ class ContextTransferTests(unittest.TestCase):
         from types import SimpleNamespace
         from unittest.mock import Mock
         from taskweave.application.contexts import ContextUseCases
-        use = ContextUseCases(self.contexts, self.repo.repositories.steps,
+        use = ContextUseCases(self.contexts, self.repo.steps,
                               SimpleNamespace(contributions=lambda _: []), None, None, None)
         with self.assertRaises(TaskError) as error:
             use.transfer(self.source['step_id'], self.group['context_id'], None, self.target['step_id'],
@@ -90,7 +91,7 @@ class ContextTransferTests(unittest.TestCase):
         self.assertEqual(self.contexts.list_step_contexts(self.source['step_id']), original)
 
     def test_append_existing_group_and_reject_provider_mismatch(self):
-        target = self.contexts.save_step_context_batch(self.target['step_id'], None, None, 'demo.page', 'Existing', '',
+        target = self.contexts.save_step_context_batch(self.target['step_id'], None, None, 'fixture.page', 'Existing', '',
             [{'capture': {'items': [{'content': 'existing'}]}, 'label': 'existing'}])['group']
         result = self.transfer(target_context_id=target['context_id'], target_expected_revision=0)
         self.assertEqual([c['label'] for c in result['target_group']['captures']], ['existing', 'item 0', 'item 1'])

@@ -19,7 +19,7 @@ LOCK_EXEMPT_OPERATIONS = frozenset({
     "plan.generation.parse", "plan.get", "plan.list", "plan.update", "result.read",
     "run.events", "run.events.page", "run.get", "run.instances", "run.list", "run.output", "run.wait",
     "sequence.get", "sequence.list", "sequence.run.get", "sequence.run.list",
-    "sequence.save", "sequence.delete", "sequence.start", "sequence.trial", "sequence.run.inputs",
+    "sequence.save", "sequence.delete", "sequence.clear_runs", "sequence.start", "sequence.trial", "sequence.trial.approve", "sequence.run.inputs",
     "sequence.run.retry", "sequence.run.reconcile", "sequence.run.delete",
     "sequence.pause", "sequence.cancel", "sequence.continue",
     "step.get", "step.list", "task.export", "task.get", "task.list", "task.flow.get", "task.flow.describe", "organization.category.list",
@@ -68,7 +68,6 @@ def _operation_handlers(app):
         "task.flow.get": app.tasks.flow,
         "task.flow.describe": app.tasks.describe_flow,
         "task.flow.save": app.tasks.save_flow,
-        "task.flow.confirm": app.tasks.confirm_flow,
         "task.import": app.tasks.import_package,
         "plan.create": app.planning.create,
         "plan.copy": app.planning.copy,
@@ -132,8 +131,10 @@ def _operation_handlers(app):
         "sequence.get": app.sequences.get,
         "sequence.list": app.sequences.list,
         "sequence.delete": app.sequences.delete,
+        "sequence.clear_runs": app.sequences.clear_runs,
         "sequence.start": app.sequences.start,
         "sequence.trial": app.sequences.trial,
+        "sequence.trial.approve": app.sequences.approve_trial,
         "sequence.run.get": app.sequences.run_get,
         "sequence.run.list": app.sequences.run_list,
         "sequence.run.inputs": app.sequences.run_inputs,
@@ -146,6 +147,7 @@ def _operation_handlers(app):
         "run.start": app.runs.start,
         "run.inputs": app.runs.provide_inputs,
         "run.restart": app.runs.restart,
+        "run.prefills.save": app.runs.save_prefills,
         "run.delete": app.runs.delete,
         "run.control": app.runs.control,
         "run.instances": app.runs.instances,
@@ -191,15 +193,6 @@ def build_operation_contracts(app):
         for is_async, routes in ((False, sync), (True, asynchronous))
         for name, handler in routes.items()
     }
-
-
-def build_operation_routes(app):
-    """Compatibility view of the centralized operation contracts."""
-    contracts = build_operation_contracts(app)
-    return (
-        {name: spec.handler for name, spec in contracts.items() if not spec.asynchronous},
-        {name: spec.handler for name, spec in contracts.items() if spec.asynchronous},
-    )
 
 
 def dispatch_operation(app, operation, params=None):

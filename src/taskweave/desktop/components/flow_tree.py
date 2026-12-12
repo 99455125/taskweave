@@ -1,14 +1,18 @@
-"""Horizontal task-flow navigation over the unchanged version-2 flow contract."""
+"""Shared task and task-combination flow canvas."""
 
 from nicegui import ui
 
-from taskweave.desktop.components.flow_branches import split_branches
+from taskweave.core.task_flow import validate_flow_label
+from taskweave.presentation.flow_conditions import condition_text
 
 
 class FlowTree:
     def __init__(self, steps, selected_step_id, on_action, on_control, on_move, on_delete_control,
-                 *, read_only=False, render_action=None, paths=None, on_insert=None, on_drop=None, on_delete_step=None, on_derive=None, action_label="步骤", delete_label="删除步骤"):
+                 *, read_only=False, render_action=None, paths=None, on_insert=None, on_drop=None, on_delete_step=None, on_derive=None, action_label="步骤", delete_label="删除步骤",
+                 render_action_menu=None, sequence_steps=None):
         self.action_label, self.delete_label = action_label, delete_label
+        self.sequence_steps = sequence_steps
+        self.control_names = {}
         self.node_paths = {}
         self.steps = {step["step_id"]: step for step in steps}
         self.nodes = {}
@@ -23,18 +27,30 @@ class FlowTree:
         self.on_delete_control = on_delete_control
         self.read_only, self.render_action = read_only, render_action
         self.on_derive = on_derive
+        self.render_action_menu = render_action_menu
         self.paths = paths
         self.on_insert, self.on_drop, self.on_delete_step = on_insert, on_drop, on_delete_step
 
     def render(self, flow):
-        self.flow = flow
         with ui.element('div').classes('tw-flow-canvas') as self.canvas:
-            with ui.row().classes('tw-flow-sequence tw-flow-root') as self.root:
-                ui.label('开始').classes('tw-flow-terminal')
-                self._connector(self.paths.entries[flow['root']['id']] if self.paths else None)
-                self._node(flow['root'], ('主流程',))
-                self._connector(self.paths.nodes[flow['root']['id']] if self.paths else None, exit=True)
-                ui.label('结束').classes('tw-flow-terminal')
+            self.root = ui.row().classes('tw-flow-sequence tw-flow-root')
+        self.redraw(flow)
+
+    def redraw(self, flow):
+        self.flow = flow
+        self.root.clear()
+        self.nodes.clear()
+        self.node_paths.clear()
+        self.step_paths.clear()
+        self.validation_icons.clear()
+        self.control_names.clear()
+        self.selected_control = None
+        with self.root:
+            ui.label('开始').classes('tw-flow-terminal')
+            self._connector(self.paths.entries[flow['root']['id']] if self.paths else None)
+            self._node(flow['root'], ('主流程',))
+            self._connector(self.paths.nodes[flow['root']['id']] if self.paths else None, exit=True)
+            ui.label('结束').classes('tw-flow-terminal')
 
     def select(self, node_id):
         for key, element in self.nodes.items():
@@ -63,6 +79,8 @@ class FlowTree:
     def _menu(self, node, *, control=False):
         with ui.button(icon='more_horiz').props('flat round dense aria-label="节点操作"').classes('tw-flow-menu'):
             with ui.menu():
+                if not control and self.render_action_menu is not None:
+                    self.render_action_menu(node['step_id'])
                 ui.menu_item('移动到其他分组', lambda nid=node['id']: self.on_move(nid))
                 if self.on_insert:
                     from taskweave.presentation.flow_editor import find_node
@@ -212,8 +230,13 @@ class FlowTree:
                     ui.label(f"{step.get('position', 0) + 1:02d} · " + (' / '.join(plugins) or '步骤')).classes('tw-flow-node-meta')
             return
         label = {'if': '条件分支', 'foreach': '列表遍历', 'loop': '条件循环'}[kind]
+        if self.read_only:
+            validate_flow_label(node, "控制节点")
+        name = node['name']
+        self.control_names[node['id']] = name
+        category = label if name != label else ''
         if kind == 'if' and node.get('parallel', False):
-            label += ' · 并行'
+            category = ' · '.join(filter(None, [category, '并行']))
         icon = {'if': 'alt_route', 'foreach': 'repeat', 'loop': 'autorenew'}[kind]
         with ui.column().classes('tw-flow-block tw-flow-' + kind):
             with ui.row().classes('tw-flow-block-heading') as heading:
@@ -224,38 +247,57 @@ class FlowTree:
                 if self.read_only:
                     with ui.row().classes('tw-flow-control-title items-center gap-2 p-2'):
                         ui.icon(icon)
-                        ui.label(label)
+                        ui.label(name)
                     if self.paths and node['id'] in self.paths.errors:
                         ui.label('失败 · ' + self.paths.errors[node['id']]).classes('text-xs text-red-700')
                 else:
-                    button = ui.button(label, icon=icon, on_click=lambda nid=node['id']: self.on_control(nid)).props(
+                    button = ui.button(name, icon=icon, on_click=lambda nid=node['id']: self.on_control(nid)).props(
                         'flat no-caps').classes('tw-flow-control-title')
-                    button.props['aria-label'] = '配置' + label
+                    button.props['aria-label'] = '配置' + name
                     self._menu(node, control=True)
+                if category:
+                    ui.label(category).classes('tw-flow-control-meta')
+                if node.get('description'):
+                    description = ui.label(node['description']).classes('tw-flow-control-description')
+                    description.props['title'] = node['description']
             if kind == 'if':
-                cases, fallback = split_branches(node)
                 with ui.column().classes('tw-flow-branches has-routed-paths') as branches:
                     if self.paths:
                         branches.classes('has-execution-paths')
-                    paths = [(case['then'], f'分支 {index + 1}') for index, case in enumerate(cases)]
-                    paths.append((fallback, '否则'))
-                    for branch, caption in paths:
+                    for outlet in [*node['cases'], node['default']]:
+                        branch = outlet['body']
+                        if self.read_only:
+                            validate_flow_label(outlet, '分支')
+                        caption = outlet['name']
                         with ui.row().classes('tw-flow-branch') as row:
                             mark = self.paths.branches[branch['id']] if self.paths else None
                             if mark is not None:
                                 row.classes('is-path-' + mark.state + (' is-path-exited' if mark.completed else ''))
                                 row.props['data-branch-id'] = branch['id']
                                 row.props['data-path-state'] = mark.state
-                            if mark is None:
-                                ui.label(caption).classes('tw-flow-path-label')
-                            else:
-                                with ui.row().classes('tw-flow-path-label gap-2'):
-                                    ui.label(caption)
-                                    ui.label(mark.label(branch=True)).classes('tw-flow-path-status')
+                            with ui.column().classes('tw-flow-path-info'):
+                                with ui.row().classes('items-center gap-2'):
+                                    ui.label(caption).classes('tw-flow-path-label')
+                                    if outlet is node['default'] and caption != '否则':
+                                        ui.label('否则').classes('tw-flow-path-detail')
+                                    if mark is not None:
+                                        ui.label(mark.label(branch=True)).classes('tw-flow-path-status')
+                                if not self.read_only and outlet is not node['default']:
+                                    summary = condition_text(outlet['condition'], self.names, self.control_names,
+                                                             self.sequence_steps)
+                                    if len(summary) > 54:
+                                        with ui.element('details').classes('tw-flow-path-detail'):
+                                            with ui.element('summary'):
+                                                ui.label(summary[:52] + '…').classes('inline')
+                                            ui.label(summary)
+                                    else:
+                                        ui.label(summary).classes('tw-flow-path-detail')
+                                if outlet.get('description'):
+                                    ui.label(outlet['description']).classes('tw-flow-path-detail')
                             self._node(branch, (*path, caption))
                     self._route_overlay(branches)
             else:
-                self._node(node['body'], (*path, label))
+                self._node(node['body'], (*path, name))
                 returned = ui.label('下一项' if kind == 'foreach' else '继续循环').classes('tw-flow-return')
                 if self.paths:
                     returned.classes('is-path-' + self.paths.returns[node['id']].state)

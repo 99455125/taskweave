@@ -176,12 +176,12 @@ class WorkbenchAcceptance(unittest.TestCase):
                         expect(page.get_by_text('步骤有尚未保存的修改，是否离开？', exact=True)).to_be_visible()
                         page.get_by_role('button', name='继续编辑', exact=True).click()
                         expect(page.locator('.cm-content')).to_contain_text('manual_adjustment')
-                        if not page.get_by_role("button", name="调试当前步骤", exact=True).is_visible():
+                        if not page.get_by_role("button", name="调试此步骤", exact=True).is_visible():
                             page.get_by_role("button", name="展开调试", exact=True).click()
-                        page.get_by_role("button", name="调试当前步骤", exact=True).click()
-                        expect(page.get_by_text("调试状态：成功", exact=True)).to_be_visible(timeout=15000)
+                        page.get_by_role("button", name="调试此步骤", exact=True).click()
+                        expect(page.get_by_text("所选调试记录：成功", exact=True)).to_be_visible(timeout=15000)
                         page.get_by_role(
-                            "button", name="确认验证", exact=True
+                            "button", name="确认此版本", exact=True
                         ).click()
                         expect(
                             page.get_by_role(
@@ -195,14 +195,14 @@ class WorkbenchAcceptance(unittest.TestCase):
                         page.get_by_text("时间设置", exact=True).click()
                         page.get_by_label("上一步成功后等待（秒）", exact=True).fill("2")
                         page.get_by_role("button", name="保存步骤", exact=True).click()
-                        if not page.get_by_role("button", name="调试当前步骤", exact=True).is_visible():
+                        if not page.get_by_role("button", name="调试此步骤", exact=True).is_visible():
                             page.get_by_role("button", name="展开调试", exact=True).click()
-                        page.get_by_role("button", name="调试当前步骤", exact=True).click()
+                        page.get_by_role("button", name="调试此步骤", exact=True).click()
                         expect(
-                            page.get_by_text("调试状态：成功", exact=True)
+                            page.get_by_text("所选调试记录：成功", exact=True)
                         ).to_be_visible(timeout=15000)
                         page.get_by_role(
-                            "button", name="确认验证", exact=True
+                            "button", name="确认此版本", exact=True
                         ).click()
                         expect(
                             page.get_by_text("2. 手写文本步骤", exact=True)
@@ -257,10 +257,10 @@ class WorkbenchAcceptance(unittest.TestCase):
                         editor.click()
                         editor.press('ControlOrMeta+A')
                         page.keyboard.insert_text('async def run(ctx, inputs):\n    raise ValueError("fixture failure for repair")\n')
-                        if not page.get_by_role('button', name='调试当前步骤', exact=True).is_visible():
+                        if not page.get_by_role('button', name='调试此步骤', exact=True).is_visible():
                             page.get_by_role('button', name='展开调试', exact=True).click()
-                        page.get_by_role('button', name='调试当前步骤', exact=True).click()
-                        expect(page.get_by_text('调试状态：失败', exact=True)).to_be_visible(timeout=15000)
+                        page.get_by_role('button', name='调试此步骤', exact=True).click()
+                        expect(page.get_by_text('所选调试记录：失败', exact=True)).to_be_visible(timeout=15000)
                         self.assertEqual(len(provider.requests), 1)
                         page.screenshot(path=str(evidence / 'failed-debug.png'), full_page=True)
                         repair_note = page.get_by_label("本轮修复要求", exact=True)

@@ -52,11 +52,11 @@ class AgentDiscoveryTests(CoreFixture):
     def test_action_details_are_selected_and_catalog_search_has_no_schema(self):
         api = discovery(self.app)
         compact = api.discover("capability", query="echo")
-        self.assertEqual(compact["items"][0]["id"], "demo.echo")
+        self.assertEqual(compact["items"][0]["id"], "fixture.echo")
         self.assertNotIn("input_schema", json.dumps(compact))
-        detail = api.describe("capability", "demo.echo")
+        detail = api.describe("capability", "fixture.echo")
         self.assertEqual(detail["action"]["input_schema"], {"type": "object"})
-        self.assertEqual(detail["action"]["id"], "demo.echo")
+        self.assertEqual(detail["action"]["id"], "fixture.echo")
         self.assertLess(len(json.dumps(compact)), len(json.dumps(self.app.registry.catalog())))
 
     def test_environment_discovery_exposes_names_without_values_or_secret_refs(self):

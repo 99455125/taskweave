@@ -20,17 +20,17 @@ class SequenceCanvasBrowserTests(unittest.TestCase):
             with Application(temporary) as app:
                 nodes = []
                 for name in ('First branch', 'Second branch'):
-                    task = app.repo.create_task(name)
-                    step = app.repo.save_step(task['task_id'], {
+                    task = app.repositories.tasks.create_task(name)
+                    step = app.repositories.steps.save_step(task['task_id'], {
                         'name': 'Return', 'step_content': 'async def run(ctx, inputs):\n    return ctx.result(data={"done": True})\n'})
                     app.confirm_step_manual(step['step_id'], step['content_hash'])
                     nodes.append({'node_id': name, 'task_id': task['task_id'], 'environment_id': None, 'inputs': {}, 'step_inputs': {}})
                 body = lambda name, children: {'id': name, 'kind': 'sequence', 'children': children}
-                group = {'id': 'choose', 'kind': 'if', 'parallel': False,
-                         'cases': [{'id': str(index), 'condition': {'op': 'eq', 'left': {'literal': True}, 'right': {'literal': True}},
+                group = {'id': 'choose', 'kind': 'if', 'name': '条件分支', 'parallel': False,
+                         'cases': [{'id': str(index), 'name': f'分支 {index + 1}', 'condition': {'op': 'eq', 'left': {'literal': True}, 'right': {'literal': True}},
                                     'body': body('body-' + str(index), [{'id': node['node_id'], 'kind': 'action', 'step_id': node['node_id']}])}
                                    for index, node in enumerate(nodes)],
-                         'default': {'id': 'fallback', 'body': body('fallback-body', [])}}
+                         'default': {'id': 'fallback', 'name': '否则', 'body': body('fallback-body', [])}}
                 app.sequences.save('Browser flow', nodes, {'type': 'object'}, flow={'version': 2, 'root': body('root', [group])})
             with socket.socket() as reservation:
                 reservation.bind(('127.0.0.1', 0))
@@ -61,17 +61,35 @@ class SequenceCanvasBrowserTests(unittest.TestCase):
                             page.get_by_role('button', name='任务组合', exact=True).click()
                             page.get_by_role('button', name='Browser flow', exact=True).click()
                             page.get_by_role('button', name='配置条件分支', exact=True).click()
+                            page.get_by_label('节点名称', exact=True).fill('核对处理类型')
+                            page.get_by_label('节点说明（可选）', exact=True).fill('按业务类型复核')
+                            page.get_by_label('分支名称', exact=True).first.fill('人工复核')
+                            page.get_by_label('分支说明（可选）', exact=True).first.fill('由复核员确认')
+                            page.get_by_label('默认分支名称', exact=True).fill('常规处理')
                             page.get_by_role('checkbox', name='允许并行', exact=True).click()
                             expect(page.get_by_role('checkbox', name='允许并行', exact=True)).to_be_checked()
                             page.get_by_role('button', name='保存组合', exact=True).click()
                             expect(page.get_by_text('组合已保存', exact=True)).to_be_visible()
-                            page.get_by_role('button', name='执行组合', exact=True).click()
+                            canvas = page.locator('.tw-flow-canvas').first
+                            for text in ('核对处理类型', '按业务类型复核', '人工复核', '由复核员确认', '常规处理', 'true = true'):
+                                expect(canvas).to_contain_text(text)
+                            page.get_by_role('button', name='执行', exact=True).click()
+                            page.get_by_role('button', name='新建执行', exact=True).click()
+                            page.get_by_label('选择任务', exact=True).click()
+                            page.get_by_role('option', name='任务组合 · Browser flow', exact=True).click()
                             page.get_by_role('button', name='执行整个组合', exact=True).click()
-                            expect(page.get_by_text('状态：成功', exact=True)).to_be_visible(timeout=20000)
+                            detail = page.locator('.tw-sequence-execution-detail')
+                            expect(detail.get_by_text('状态：成功', exact=True)).to_be_visible(timeout=20000)
+                            expect(detail.locator('.tw-flow-canvas')).to_contain_text('人工复核')
                             with sqlite3.connect(Path(temporary) / 'taskweave.db') as db:
                                 saved_flow = json.loads(db.execute('SELECT flow_json FROM task_sequences').fetchone()[0])
                                 children = db.execute("SELECT run_id,status FROM sequence_instances WHERE kind='action'").fetchall()
-                            self.assertTrue(saved_flow['root']['children'][0]['parallel'])
+                            control = saved_flow['root']['children'][0]
+                            self.assertTrue(control['parallel'])
+                            self.assertEqual((control['name'], control['description']), ('核对处理类型', '按业务类型复核'))
+                            self.assertEqual((control['cases'][0]['name'], control['cases'][0]['description']),
+                                             ('人工复核', '由复核员确认'))
+                            self.assertEqual(control['default']['name'], '常规处理')
                             self.assertEqual(len(children), 2)
                             self.assertEqual([status for _, status in children], ['SUCCEEDED', 'SUCCEEDED'])
                             self.assertFalse(errors, errors)
@@ -95,8 +113,8 @@ from taskweave.application.service import Application
 from taskweave.desktop.controller import DesktopController
 from taskweave.desktop.workbench import Workbench
 app = Application(sys.argv[1])
-task = app.repo.create_task('Empty canvas')
-library = app.repo.create_task('Library task')
+task = app.repositories.tasks.create_task('Empty canvas')
+library = app.repositories.tasks.create_task('Library task')
 library_step = app.steps.save(library['task_id'], {'name': 'Library step', 'step_content': 'async def run(ctx, inputs):\\n    return ctx.result(data=inputs)\\n'})
 app.confirm_step_manual(library_step['step_id'], library_step['content_hash'])
 @ui.page('/steps')
@@ -196,6 +214,8 @@ ui.run(host='127.0.0.1', port=int(sys.argv[2]), show=False, reload=False)
                             page.get_by_role('option', name='Library task', exact=True).click()
                             page.get_by_role('button', name='添加到末尾', exact=True).click()
                             expect(page.locator('.tw-flow-node')).to_have_count(2)
+                            self.assertEqual(page.locator('.q-dialog__backdrop').count(), 0,
+                                             'The updated canvas must be interactive as soon as the task appears')
                             first = page.locator('.tw-flow-node').first
                             identity = first.get_attribute('data-node-id')
                             body_gap = page.locator('.tw-flow-foreach .tw-flow-insert').first

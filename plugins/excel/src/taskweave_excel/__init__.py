@@ -50,7 +50,7 @@ class ExcelAction:
 
 class ExcelPlugin:
     def manifest(self):
-        return {'id': 'excel', 'name': 'Excel', 'api_version': 1, 'package_version': '0.1.0', 'core_requires': '>=0.1,<1',
+        return {'id': 'excel', 'name': 'Excel', 'api_version': 1, 'package_version': '0.1.0', 'core_requires': '>=0.0.1,<1',
                 'dependencies': {'dataset': '>=0.1,<1'},
                 'config_variables': [{'key': 'excel_root', 'type': 'string', 'required': True,
                                       'description': '允许读取、新建和写入 Excel 的本地目录'}]}

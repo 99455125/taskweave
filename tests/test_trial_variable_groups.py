@@ -9,7 +9,7 @@ from taskweave.application.service import Application
 from taskweave.desktop.controller import DesktopController
 from taskweave.desktop.workbench import Workbench
 from taskweave.desktop.components.step_debug import StepDebugSession
-from taskweave.infrastructure.storage import uid
+from taskweave.infrastructure.sqlite_storage import uid
 
 
 def input_draft(values=None, environment_id=None):
@@ -106,10 +106,10 @@ class TrialVariableGroups(unittest.TestCase):
 
     def test_repeated_trial_uses_edited_task_input(self):
         with tempfile.TemporaryDirectory() as home, Application(home) as app:
-            task=app.repo.create_task('inputs',{'type':'object','properties':{'n':{'type':'number','default':1}}})['task_id']
-            step=app.repo.save_step(task,{'input_schema':{'type':'object','properties':{'n':{'type':'number'}}},'step_content':'async def run(ctx, inputs):\n    return ctx.result(data={"n": inputs["n"]})'})
+            task=app.repositories.tasks.create_task('inputs',{'type':'object','properties':{'n':{'type':'number','default':1}}})['task_id']
+            step=app.repositories.steps.save_step(task,{'input_schema':{'type':'object','properties':{'n':{'type':'number'}}},'step_content':'async def run(ctx, inputs):\n    return ctx.result(data={"n": inputs["n"]})'})
             run=app.trial_step(step['step_id'],{'n':1},uid())
             self.assertEqual(app.coordinator.wait(run['run_id'])['status'],'SUCCEEDED')
             repeated=asyncio.run(DesktopController(app).repeat_trial(step,run['run_id'],overrides={'n':9}))
             self.assertEqual(app.coordinator.wait(repeated['run_id'])['status'],'SUCCEEDED')
-            self.assertEqual(app.repo.read_output(repeated['run_id'],step['step_id']),{'n':9})
+            self.assertEqual(app.repositories.results.read_output(repeated['run_id'],step['step_id']),{'n':9})

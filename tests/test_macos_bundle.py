@@ -47,8 +47,8 @@ class BundleTests(unittest.TestCase):
             self.assertTrue(initialize_bundled_plugins(Path(home), BUNDLED_PLUGINS))
             p = Path(home) / 'plugins.json'
             self.assertEqual(set(json.loads(p.read_text())['enabled']), {
-                'playwright', 'ocr', 'tidb', 'utility', 'file', 'process', 'ssh',
-                'baota_dashboard', 'wordpress', 'uniapp', 'wechat_dev', 'pdf', 'dataset', 'excel', 'nacos',
+                'playwright', 'ocr', 'tidb', 'redis', 'utility', 'file', 'process', 'ssh',
+                'bt_panel', 'wordpress', 'uniapp', 'miniprogram', 'pdf', 'dataset', 'excel', 'nacos', 'xxl_job',
             })
             self.assertEqual(p.stat().st_mode & 0o777, 0o600)
 

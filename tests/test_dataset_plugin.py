@@ -4,7 +4,8 @@ import unittest
 
 from taskweave.core.ports import Scope, StepResult
 from taskweave.core.validation import TaskError
-from taskweave.infrastructure.storage import Results, uid
+from taskweave.infrastructure.storage import Results
+from taskweave.infrastructure.sqlite_storage import uid
 from taskweave.plugins.registry import Registry
 
 
@@ -156,13 +157,13 @@ class DatasetTests(unittest.TestCase):
 class DatasetWorkerTests(unittest.TestCase):
     def test_real_worker_binding_restart_view_delete_and_run_isolation(self):
         from taskweave.application.service import Application
-        from taskweave.infrastructure.storage import uid
+        from taskweave.infrastructure.sqlite_storage import uid
         with tempfile.TemporaryDirectory() as home, Application(home) as app:
             app.configure_plugin('dataset', True)
-            task = app.repo.create_task('数据集链路')['task_id']
-            first = app.repo.save_step(task, {'name': '创建', 'capabilities': ['dataset.create'],
+            task = app.repositories.tasks.create_task('数据集链路')['task_id']
+            first = app.repositories.steps.save_step(task, {'name': '创建', 'capabilities': ['dataset.create'],
                 'step_content': 'async def run(ctx, inputs):\n    ref = await ctx.call("dataset.create", {"name":"记录","columns":[{"name":"n","type":"integer"}],"rows":[[2],[3]]})\n    return ctx.result(data={"ref":ref})'})
-            second = app.repo.save_step(task, {'name': '聚合', 'capabilities': ['dataset.query', 'dataset.read'],
+            second = app.repositories.steps.save_step(task, {'name': '聚合', 'capabilities': ['dataset.query', 'dataset.read'],
                 'bindings': {'source': {'ref': {'source': 'step', 'step_id': first['step_id'], 'pointer': '/ref'}}},
                 'step_content': 'async def run(ctx, inputs):\n    ref = await ctx.call("dataset.query", {"sources":{"items":inputs["source"]},"sql":"SELECT SUM(n) AS total FROM items","name":"汇总"})\n    table = await ctx.call("dataset.read", {"dataset":ref})\n    return ctx.result(data={"ref":ref,"table":table},views=[{"title":"汇总","renderer":"core.table","pointer":"/table"}])'})
             for step in (first, second):
@@ -171,26 +172,26 @@ class DatasetWorkerTests(unittest.TestCase):
             app.coordinator.start(run['run_id'], uid())
             done = app.coordinator.wait(run['run_id'])
             self.assertEqual(done['status'], 'SUCCEEDED', done['attempts'])
-            output = app.repo.read_output(run['run_id'], second['step_id'])
+            output = app.repositories.results.read_output(run['run_id'], second['step_id'])
             self.assertEqual(output['table']['rows'], [{'total': 5}])
-            ref = app.repo.read_output(run['run_id'], first['step_id'])['ref']
+            ref = app.repositories.results.read_output(run['run_id'], first['step_id'])['ref']
             reader = Results(home, Scope(task, run['run_id'], uid(), uid()), app.registry).datasets
             with self.assertRaises(TaskError):
                 reader.read(ref)
             reader.authorize_inputs({'nested': [ref]})
             self.assertEqual(reader.read(ref)['rows'], [{'n': 2}, {'n': 3}])
-            app.repo.execute('UPDATE step_attempts SET valid=0 WHERE attempt_id=?', (ref['attempt_id'],))
+            app.storage.execute('UPDATE step_attempts SET valid=0 WHERE attempt_id=?', (ref['attempt_id'],))
             with self.assertRaises(TaskError):
                 reader.read(ref)
-            app.repo.execute('UPDATE step_attempts SET valid=1 WHERE attempt_id=?', (ref['attempt_id'],))
+            app.storage.execute('UPDATE step_attempts SET valid=1 WHERE attempt_id=?', (ref['attempt_id'],))
             other = Results(home, Scope(task, uid(), uid(), uid()), app.registry).datasets
             other.authorize_inputs({'source': ref})
             with self.assertRaises(TaskError):
                 other.read(ref)
-            stored = app.repo.query("SELECT * FROM result_refs WHERE handler_id='dataset.table' AND attempt_id=?", (ref['attempt_id'],))[0]
-            viewed = app.repo.read_result(stored['result_id'], app.registry)
+            stored = app.storage.query("SELECT * FROM result_refs WHERE handler_id='dataset.table' AND attempt_id=?", (ref['attempt_id'],))[0]
+            viewed = app.repositories.results.read_result(stored['result_id'], app.registry)
             self.assertEqual(viewed['data']['rows'], [{'n': 2}, {'n': 3}])
-            app.repo.delete_result(stored['result_id'])
+            app.repositories.results.delete_result(stored['result_id'])
             with self.assertRaises(TaskError):
                 reader.read(ref)
 
@@ -199,8 +200,8 @@ class DatasetWorkerTests(unittest.TestCase):
         from taskweave.infrastructure.sqlite_storage import connect
         with tempfile.TemporaryDirectory() as home, Application(home) as app:
             app.configure_plugin('dataset', True)
-            task = app.repo.create_task('失败不发布')['task_id']
-            step = app.repo.save_step(task, {'name': '失败', 'capabilities': ['dataset.create'],
+            task = app.repositories.tasks.create_task('失败不发布')['task_id']
+            step = app.repositories.steps.save_step(task, {'name': '失败', 'capabilities': ['dataset.create'],
                 'step_content': 'async def run(ctx, inputs):\n    ref=await ctx.call("dataset.create", {"name":"暂存","columns":[{"name":"n"}],"rows":[[1]]})\n    value=1/0\n    return ctx.result(data=ref)'})
             app.confirm_step_manual(step['step_id'], step['content_hash'])
             run = app.create_run(task)
@@ -208,6 +209,6 @@ class DatasetWorkerTests(unittest.TestCase):
             done = app.coordinator.wait(run['run_id'])
             self.assertEqual(done['attempts'][0]['error_code'], 'ZeroDivisionError')
             self.assertEqual(done['results'], [])
-            with connect(app.repo.task_path(task)) as db:
+            with connect(app.storage.task_path(task)) as db:
                 self.assertEqual(db.execute("SELECT count(*) FROM sqlite_master WHERE name LIKE 'p_dataset_%'").fetchone()[0], 0)
 

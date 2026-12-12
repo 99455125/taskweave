@@ -37,10 +37,6 @@ class DebugInteraction:
         return expected_identity == current_identity and self.trials.get(expected_identity[1]) == run_id
 
     @staticmethod
-    def settled(run, request):
-        return run['status'] != 'RUNNING' or bool(request.get('waiting_input')) or bool(run.get('attempts'))
-
-    @staticmethod
     def continuation(previous, request, environment_id, step_id):
         if previous.get('can_end') and previous['environment_id'] != environment_id:
             return TrialContinuation('abandon', needs_confirmation=True)
@@ -106,11 +102,8 @@ class InputScopeDraft:
     def change(self, name, value):
         from copy import deepcopy
         self.raw[name] = deepcopy(value)
-        required_blank = name in self.data['schema'].get('required', []) and value in (None, '')
-        if required_blank or value != self.data['defaults'].get(name):
+        if not getattr(self, 'rendering', False):
             self.edits[name] = deepcopy(value)
-        else:
-            self.edits.pop(name, None)
 
     def apply(self, values):
         for name, value in values.items():
@@ -129,17 +122,22 @@ class InputScopeDraft:
             if kind == 'string': value = '' if value is None else str(value)
             elif kind == 'boolean': value = bool(value)
             else: value = self._raw_value(name, value)
-            update = self.raw.get(name) == self.data['defaults'].get(name) or self.raw.get(name) in (None, '')
+            update = name not in self.edits
             self.data['defaults'][name] = value
-            if update: self.change(name, value)
+            if update: self.raw[name] = value
 
-    def values(self, *, partial=False):
+    def explicit_values(self):
+        from copy import deepcopy
+        return InputScopeDraft({'schema': self.data['schema'], 'raw': deepcopy(self.edits),
+                                'edits': deepcopy(self.edits)}).values(partial=True)
+
+    def values(self, *, partial=False, prefill=False):
         import json
         from taskweave.core.validation import TaskError, validate
         schema, result = self.data['schema'], {}
         for name, spec in schema.get('properties', {}).items():
             value = self.raw.get(name)
-            if value in (None, ''):
+            if value is None or (value == '' and (name not in self.edits or name in schema.get('required', []))):
                 if not partial and name in schema.get('required', []):
                     raise TaskError('FORM_INVALID', f'{name} 为必录项')
                 continue
@@ -159,7 +157,10 @@ class InputScopeDraft:
                 value = int(value)
             result[name] = value
         if partial:
-            validate(dict(result), {**schema, 'required': []})
+            if prefill:
+                validate(result, schema, partial_object=True)
+            else:
+                validate(result, {**schema, 'required': []})
             for name, spec in schema.get('properties', {}).items():
                 if spec.get('type') == 'integer' and name in result:
                     result[name] = int(result[name])
@@ -185,7 +186,12 @@ class TrialInputDraft:
         self.state.environment_id = environment_id
 
     def values(self):
-        return {**self.task.values(), **self.step.values()}
+        return {**self.task.values(), **self.step.values(),
+                **self.task.explicit_values(), **self.step.explicit_values()}
+
+    def manual_values(self):
+        self.values()  # Keep schema validation at the normal debug submission boundary.
+        return {**self.task.explicit_values(), **self.step.explicit_values()}
 
     def snapshot(self, task_id, step_id):
         from copy import deepcopy

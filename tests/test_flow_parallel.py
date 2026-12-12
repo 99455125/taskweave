@@ -10,11 +10,11 @@ from tests.test_flow_machine import sequence, action, literal
 
 
 def group(parallel=False, matches=(True, True)):
-    return {"id": "choose", "kind": "if", "parallel": parallel,
-            "cases": [{"id": name, "condition": {"op": "eq", "left": literal(match), "right": literal(True)},
+    return {"id": "choose", "kind": "if", "name": "条件分支", "parallel": parallel,
+            "cases": [{"id": name, "name": name, "condition": {"op": "eq", "left": literal(match), "right": literal(True)},
                        "body": sequence(action(name), node_id=name + "_body")}
                       for name, match in zip(("a", "b"), matches)],
-            "default": {"id": "fallback", "body": sequence(action("fallback"), node_id="fallback_body")}}
+            "default": {"id": "fallback", "name": "否则", "body": sequence(action("fallback"), node_id="fallback_body")}}
 
 
 def definition(node):
@@ -99,11 +99,11 @@ class ParallelFlowTests(unittest.TestCase):
 
     def test_many_actionless_parallel_paths_yield_bounded_batches(self):
         from taskweave.core.flow_machine import CONTROL_BATCH_SIZE
-        cases = [{"id": str(i), "condition": {"op": "eq", "left": literal(True), "right": literal(True)},
-                  "body": sequence({"id": "loop" + str(i), "kind": "foreach", "items": literal(list(range(100))),
+        cases = [{"id": str(i), "name": f'分支 {i + 1}', "condition": {"op": "eq", "left": literal(True), "right": literal(True)},
+                  "body": sequence({"id": "loop" + str(i), "kind": "foreach", "name": "列表遍历", "items": literal(list(range(100))),
                                     "body": sequence(node_id="empty" + str(i))}, node_id="body" + str(i))} for i in range(4)]
-        node = {"id": "choose", "kind": "if", "parallel": True, "cases": cases,
-                "default": {"id": "fallback", "body": sequence(node_id="fallback")}}
+        node = {"id": "choose", "kind": "if", "name": "条件分支", "parallel": True, "cases": cases,
+                "default": {"id": "fallback", "name": "否则", "body": sequence(node_id="fallback")}}
         result = next_action(definition(node), None, lambda *_: None)
         self.assertLessEqual(len(result["instances"]), CONTROL_BATCH_SIZE + 8)
 
@@ -111,7 +111,7 @@ class ParallelFlowTests(unittest.TestCase):
 from tests import test_flow_execution as execution_helpers
 from tests._core_fixture import CoreFixture
 from taskweave.application.service import Application
-from taskweave.infrastructure.storage import uid
+from taskweave.infrastructure.sqlite_storage import uid
 
 
 class ParallelFixture(CoreFixture):
@@ -123,11 +123,11 @@ class ParallelFixture(CoreFixture):
         self.app.close()
         self.app = Application(self.home, registry_factory="tests._parallel_plugin:build_registry")
     def install_group(self, task, branches, join=None, parallel=True):
-        node = {"id": "choose", "kind": "if", "parallel": parallel,
-                "cases": [{"id": name, "condition": {"op": "eq", "left": literal(True), "right": literal(True)},
+        node = {"id": "choose", "kind": "if", "name": "条件分支", "parallel": parallel,
+                "cases": [{"id": name, "name": name, "condition": {"op": "eq", "left": literal(True), "right": literal(True)},
                            "body": sequence(*[action(s["step_id"]) for s in steps], node_id=name + "_body")}
                           for name, steps in branches],
-                "default": {"id": "fallback", "body": sequence(node_id="fallback_body")}}
+                "default": {"id": "fallback", "name": "否则", "body": sequence(node_id="fallback_body")}}
         self.save_flow(task, sequence(node, *([action(join["step_id"])] if join else [])))
 
 
@@ -135,10 +135,10 @@ class ParallelFixture(CoreFixture):
 class ParallelWorkerTests(ParallelFixture):
     def test_real_workers_overlap_in_one_run_and_join_after_both(self):
         task = self.task()
-        source = 'async def run(ctx, inputs):\n    value = await ctx.call("demo.timed", inputs)\n    return ctx.result(data=value)\n'
-        a = self.confirmed_step(task, source=source, capabilities=["demo.timed"], bindings={"seconds": literal(0.7)})
-        b = self.confirmed_step(task, source=source, capabilities=["demo.timed"], bindings={"seconds": literal(0.7)})
-        join = self.confirmed_step(task, source=source, capabilities=["demo.timed"])
+        source = 'async def run(ctx, inputs):\n    value = await ctx.call("fixture.timed", inputs)\n    return ctx.result(data=value)\n'
+        a = self.confirmed_step(task, source=source, capabilities=["fixture.timed"], bindings={"seconds": literal(0.7)})
+        b = self.confirmed_step(task, source=source, capabilities=["fixture.timed"], bindings={"seconds": literal(0.7)})
+        join = self.confirmed_step(task, source=source, capabilities=["fixture.timed"])
         self.install_group(task, [("a", [a]), ("b", [b])], join)
         run = self.run_task(task)
         self.assertEqual(run["status"], "SUCCEEDED", run)
@@ -153,7 +153,7 @@ class ParallelWorkerTests(ParallelFixture):
     def test_failed_path_does_not_stop_independent_sibling_or_run_join(self):
         task = self.task()
         a = self.confirmed_step(task, source='async def run(ctx, inputs):\n    raise ValueError("failed branch")\n')
-        b = self.confirmed_step(task, source='async def run(ctx, inputs):\n    value = await ctx.call("demo.timed", {"seconds": 0.4})\n    return ctx.result(data=value)\n', capabilities=["demo.timed"])
+        b = self.confirmed_step(task, source='async def run(ctx, inputs):\n    value = await ctx.call("fixture.timed", {"seconds": 0.4})\n    return ctx.result(data=value)\n', capabilities=["fixture.timed"])
         b2 = self.confirmed_step(task)
         join = self.confirmed_step(task)
         self.install_group(task, [("a", [a]), ("b", [b, b2])], join)
@@ -195,13 +195,13 @@ class ParallelRecoveryTests(ParallelFixture):
         task = self.task()
         good = self.confirmed_step(task)
         after = self.confirmed_step(task)
-        bad_loop = {"id": "bad", "kind": "foreach", "items": literal("not-list"), "body": sequence(node_id="bad_body")}
-        node = {"id": "outer", "kind": "if", "parallel": True,
-                "cases": [{"id": "bad_path", "condition": {"op": "eq", "left": literal(True), "right": literal(True)},
+        bad_loop = {"id": "bad", "kind": "foreach", "name": "列表遍历", "items": literal("not-list"), "body": sequence(node_id="bad_body")}
+        node = {"id": "outer", "kind": "if", "name": "条件分支", "parallel": True,
+                "cases": [{"id": "bad_path", "name": "分支 1", "condition": {"op": "eq", "left": literal(True), "right": literal(True)},
                            "body": sequence(bad_loop, node_id="bad_sequence")},
-                          {"id": "good_path", "condition": {"op": "eq", "left": literal(True), "right": literal(True)},
+                          {"id": "good_path", "name": "分支 2", "condition": {"op": "eq", "left": literal(True), "right": literal(True)},
                            "body": sequence(action(good["step_id"]), node_id="good_sequence")}],
-                "default": {"id": "fallback", "body": sequence(node_id="default_sequence")}}
+                "default": {"id": "fallback", "name": "否则", "body": sequence(node_id="default_sequence")}}
         self.save_flow(task, sequence(node, action(after["step_id"])))
         run = self.run_task(task)
         self.assertEqual(run["status"], "FAILED")
@@ -235,11 +235,11 @@ class ParallelRecoveryTests(ParallelFixture):
         for case, step in zip(inner["cases"], steps):
             case["body"]["children"] = [action(step["step_id"])]
         inner["default"]["body"]["children"] = []
-        outer = {"id": "outer", "kind": "if", "parallel": True,
-                 "cases": [{"id": "nested", "condition": {"op": "eq", "left": literal(True), "right": literal(True)}, "body": sequence(inner, node_id="nested_body")},
-                            {"id": "other", "condition": {"op": "eq", "left": literal(True), "right": literal(True)}, "body": sequence(action(steps[2]["step_id"]), node_id="other_body")}],
-                 "default": {"id": "fallback", "body": sequence(node_id="outer_default")}}
-        self.save_flow(task, sequence({"id": "each", "kind": "foreach", "items": literal([2, 5]), "body": sequence(outer, node_id="loop_body")}))
+        outer = {"id": "outer", "kind": "if", "name": "条件分支", "parallel": True,
+                 "cases": [{"id": "nested", "name": "分支 1", "condition": {"op": "eq", "left": literal(True), "right": literal(True)}, "body": sequence(inner, node_id="nested_body")},
+                            {"id": "other", "name": "分支 2", "condition": {"op": "eq", "left": literal(True), "right": literal(True)}, "body": sequence(action(steps[2]["step_id"]), node_id="other_body")}],
+                 "default": {"id": "fallback", "name": "否则", "body": sequence(node_id="outer_default")}}
+        self.save_flow(task, sequence({"id": "each", "kind": "foreach", "name": "列表遍历", "items": literal([2, 5]), "body": sequence(outer, node_id="loop_body")}))
         self.app.coordinator.set_max_concurrency(1)
         run = self.run_task(task)
         self.assertEqual(run["status"], "SUCCEEDED", run)
@@ -332,8 +332,8 @@ class ParallelOutputTests(ParallelFixture):
 class ParallelControlFixture(ParallelFixture):
     def timed_step(self, task, seconds=0.4):
         return self.confirmed_step(task,
-            source='async def run(ctx, inputs):\n    value = await ctx.call("demo.timed", inputs)\n    return ctx.result(data=value)\n',
-            capabilities=["demo.timed"], bindings={"seconds": literal(seconds)})
+            source='async def run(ctx, inputs):\n    value = await ctx.call("fixture.timed", inputs)\n    return ctx.result(data=value)\n',
+            capabilities=["fixture.timed"], bindings={"seconds": literal(seconds)})
 
     def wait_started(self, run_id, count=2):
         import time
@@ -348,6 +348,22 @@ class ParallelControlFixture(ParallelFixture):
 
 
 class ParallelControlTests(ParallelControlFixture):
+    def test_enabling_single_step_drains_active_branches_before_pausing(self):
+        task = self.task()
+        a, b = [self.timed_step(task, 0.6) for _ in range(2)]
+        join = self.confirmed_step(task)
+        self.install_group(task, [("a", [a]), ("b", [b])], join)
+        run_id = self.app.runs.create(task)["run_id"]
+        self.app.runs.start(run_id, uid())
+        self.wait_started(run_id)
+
+        self.app.runs.control(run_id, uid(), "set_single_step", enabled=True)
+        paused = self.app.runs.wait(run_id)
+        self.assertEqual(paused["status"], "PAUSED")
+        self.assertCountEqual([attempt["step_id"] for attempt in paused["attempts"]], [a["step_id"], b["step_id"]])
+        self.app.runs.start(run_id, uid())
+        self.assertEqual(self.app.runs.wait(run_id)["status"], "SUCCEEDED")
+
     def test_pause_drains_current_actions_and_retains_independent_sessions(self):
         task = self.task()
         a, a2, b, b2 = [self.timed_step(task) for _ in range(4)]
@@ -454,18 +470,34 @@ class ParallelCapacityTests(ParallelControlFixture):
         done = self.app.coordinator.wait(run["run_id"])
         self.assertEqual(done["status"], "SUCCEEDED", done)
 
+    def test_single_step_dispatches_one_parallel_action_per_start(self):
+        task = self.task()
+        a, b = [self.timed_step(task, 0.1) for _ in range(2)]
+        self.install_group(task, [("a", [a]), ("b", [b])])
+        run_id = self.app.runs.create(task, single_step=True)["run_id"]
+
+        self.app.runs.start(run_id, uid())
+        paused = self.app.runs.wait(run_id)
+        self.assertEqual(paused["status"], "PAUSED")
+        self.assertEqual(len(paused["attempts"]), 1)
+
+        self.app.runs.start(run_id, uid())
+        done = self.app.runs.wait(run_id)
+        self.assertEqual(done["status"], "SUCCEEDED")
+        self.assertCountEqual([attempt["step_id"] for attempt in done["attempts"]], [a["step_id"], b["step_id"]])
+
 
 class ParallelAuthoringTests(ParallelFixture):
     def test_edit_append_and_delete_preserve_explicit_branch_placement(self):
         task = self.task()
         a, b = [self.confirmed_step(task) for _ in range(2)]
         self.install_group(task, [("a", [a]), ("b", [b])])
-        updated = self.app.repo.save_step(task, {"name": "Edited", "step_content": a["step_content"]},
+        updated = self.app.repositories.steps.save_step(task, {"name": "Edited", "step_content": a["step_content"]},
                                          a["step_id"], a["content_hash"])
         self.assertEqual(updated["name"], "Edited")
         added = self.step(task)
-        self.app.repo.repositories.steps.delete_step(b["step_id"])
-        flow = self.app.repo.tasks.flow(task)
+        self.app.repositories.steps.delete_step(b["step_id"])
+        flow = self.app.repositories.tasks.flow(task)
         self.assertEqual(flow["root"]["children"][0]["cases"][0]["body"]["children"][0]["step_id"], a["step_id"])
         self.assertEqual(flow["root"]["children"][0]["cases"][1]["body"]["children"], [])
         self.assertEqual(flow["root"]["children"][1]["step_id"], added["step_id"])
@@ -477,9 +509,9 @@ class ParallelReviewRegressionTests(ParallelControlFixture):
         before, inside, after = [self.timed_step(task, 0) for _ in range(3)]
         true = {"op": "eq", "left": literal(True), "right": literal(True)}
         def conditional(name, body):
-            return {"id": name, "kind": "if", "parallel": True,
-                    "cases": [{"id": "path", "condition": true, "body": body}],
-                    "default": {"id": "default", "body": sequence(node_id=name + "_default")}}
+            return {"id": name, "kind": "if", "name": "条件分支", "parallel": True,
+                    "cases": [{"id": "path", "name": "分支 1", "condition": true, "body": body}],
+                    "default": {"id": "default", "name": "否则", "body": sequence(node_id=name + "_default")}}
         inner = conditional("inner", sequence(action(inside["step_id"]), node_id="inner_body"))
         outer = conditional("outer", sequence(action(before["step_id"]), inner,
                                               action(after["step_id"]), node_id="outer_body"))
@@ -521,10 +553,10 @@ class ParallelReviewRegressionTests(ParallelControlFixture):
 
 class SerialConditionalResourceTests(ParallelControlFixture):
     def _serial(self, identifier, inside, *, omitted=False):
-        node = {"id": identifier, "kind": "if",
-                "cases": [{"id": "selected", "condition": {"op": "eq", "left": literal(True), "right": literal(True)},
+        node = {"id": identifier, "kind": "if", "name": "条件分支",
+                "cases": [{"id": "selected", "name": "分支 1", "condition": {"op": "eq", "left": literal(True), "right": literal(True)},
                            "body": sequence(action(inside["step_id"]), node_id=identifier + "_body")}],
-                "default": {"id": "default", "body": sequence(node_id=identifier + "_default")}}
+                "default": {"id": "default", "name": "否则", "body": sequence(node_id=identifier + "_default")}}
         if not omitted:
             node["parallel"] = False
         return node

@@ -24,16 +24,42 @@ def command_id():
 class DesktopController:
     def __init__(self, application):
         self.application = application
+        self._run_feeds = {}
         self.native = False
-        from taskweave.application.authoring_sessions import bind_application_requests
-        self.authoring_requests = getattr(application, 'authoring_requests', None)
-        if self.authoring_requests is None:
-            # Minimal legacy adapters may omit composition; keep their request
-            # lifetime on the supplied application rather than this UI client.
-            self.authoring_requests = bind_application_requests(application)
-            if application is not None:
-                application.authoring_requests = self.authoring_requests
-        self._authoring_requests = self.authoring_requests.requests
+        self.authoring_requests = application.authoring_requests
+
+    def watch_run_changes(self, callback):
+        from nicegui import core, ui
+        from taskweave.desktop.run_changes import DesktopRunFeed
+        if not core.is_loop_running():
+            return lambda: None  # An unmounted component has no browser to update.
+        client = ui.context.client
+        feed = self._run_feeds.get(client.id)
+        if feed is None:
+            feed = DesktopRunFeed(self.application.run_changes, client, asyncio.get_running_loop(),
+                                  connected=client.has_socket_connection)
+            self._run_feeds[client.id] = feed
+            client.on_connect(lambda: feed.set_connected(True))
+            client.on_disconnect(lambda: feed.set_connected(False))
+            def close():
+                feed.close()
+                self._run_feeds.pop(client.id, None)
+            client.on_delete(close)
+            if client.has_socket_connection:
+                feed.offer({('resync', '')})
+        return feed.subscribe(callback)
+
+    async def run_attention(self, ids=None):
+        return await asyncio.to_thread(self.application.runs.attention, ids)
+
+    async def home_run_summary(self, active_ids):
+        return await asyncio.to_thread(self.application.runs.home_summary, active_ids)
+
+    def set_run_views_visible(self, visible):
+        from nicegui import ui
+        feed = self._run_feeds.get(ui.context.client.id)
+        if feed is not None:
+            feed.set_visible(visible)
 
     def authoring_request(self, step_id):
         return self.authoring_requests.get(step_id)
@@ -69,6 +95,9 @@ class DesktopController:
         await dialog.open(kind, identity)
         return dialog
 
+    async def trial_attempt_status(self, step_id, content_hash):
+        return await asyncio.to_thread(self.application.steps.trial_attempt_status, step_id, content_hash)
+
     def reset_debug_conversation(self, step_id):
         self.application.authoring.reset_conversation(step_id)
 
@@ -93,6 +122,9 @@ class DesktopController:
 
     async def execution_inputs(self, run_id):
         return await asyncio.to_thread(self.application.runs.input_values, run_id)
+
+    async def execution_prefills(self, run_id):
+        return await asyncio.to_thread(self.application.runs.prefills, run_id)
 
     async def run_request(self, run_id):
         """Read private request state for the local workbench, outside run.get."""
@@ -187,12 +219,68 @@ class DesktopController:
         defaults = {key: spec['default'] for key, spec in json.loads(task['input_schema_json']).get('properties', {}).items() if 'default' in spec}
         return {**environment, **defaults}
 
+    async def dependency_sources(self, step, environment_id=None, scene=None):
+        """Resolve each bound producer within the selected scene's persisted lineage."""
+        dependencies = {b['ref']['step_id'] for b in step.get('bindings', {}).values()
+                        if b.get('ref', {}).get('source') == 'step'}
+        if not dependencies:
+            return {}
+        runs = []
+        if scene:
+            run_id, visited = scene['run_id'], set()
+            while run_id and run_id not in visited:
+                visited.add(run_id)
+                run = await self.call('run.get', run_id=run_id)
+                runs.append(run)
+                request = await self.run_request(run_id)
+                run_id = request.get('debug_scene', {}).get('run_id')
+        else:
+            for row in reversed(await self.call('run.list', task_id=step['task_id'])):
+                runs.append(await self.call('run.get', run_id=row['run_id']))
+        sources = {}
+        for step_id in sorted(dependencies):
+            producer = await self.call('step.get', step_id=step_id)
+            outputs = {binding['ref'].get('output', 'data') for binding in step.get('bindings', {}).values()
+                       if binding.get('ref', {}).get('source') == 'step'
+                       and binding['ref']['step_id'] == step_id}
+            candidates = []
+            for run in runs:
+                if run['task_id'] != step['task_id'] or run['environment_id'] != environment_id:
+                    continue
+                attempts = [a for a in run.get('attempts', []) if a['step_id'] == step_id and a['valid']]
+                for attempt in attempts:
+                    if (attempt['status'] != 'SUCCEEDED'
+                            or attempt['content_hash'] != producer['content_hash']):
+                        continue
+                    path = attempt.get('execution_path')
+                    try:
+                        for output in outputs:
+                            await asyncio.to_thread(self.application.runs.output, run['run_id'], step_id, output,
+                                                    **({'execution_path': path} if path else {}))
+                    except TaskError as exc:
+                        if exc.code == 'OUTPUT_NOT_AVAILABLE':
+                            continue
+                        raise
+                    candidate = {'run_id': run['run_id'], 'execution_path': path,
+                                 'label': (run.get('started_at') or '') + ' · ' + run['run_id'][:8]
+                                          + (' · ' + path if path else '')}
+                    if not any(c['run_id'] == candidate['run_id'] and c['execution_path'] == path
+                               for c in candidates):
+                        candidates.append(candidate)
+                # A current-chain attempt, including failure or changed code, supersedes its ancestors.
+                if scene and attempts:
+                    break
+            sources[step_id] = {'name': producer['name'], 'candidates': candidates}
+        return sources
+
     async def trial(self, step, inputs, environment_id=None, continue_session=False, *, scene=None,
-                    source_run_id=None, source_paths=None, explicit_sources=False):
+                    result_sources=None):
         from taskweave.core.validation import pointer
         inputs = dict(inputs)
         configured = await self.configured_inputs(step['task_id'], environment_id) if step.get('bindings') else {}
         environment = (self.application.runs.environment(environment_id)[0] if step.get('bindings') else {})
+        unresolved = {key: binding for key, binding in step.get('bindings', {}).items() if key not in inputs}
+        sources = await self.dependency_sources({**step, 'bindings': unresolved}, environment_id, scene)
         for key, binding in step.get('bindings', {}).items():
             if key in inputs:
                 continue
@@ -201,23 +289,22 @@ class DesktopController:
             else:
                 ref = binding['ref']
                 if ref['source'] == 'step':
-                    if source_run_id is not None:
-                        source = await self.call('run.get', run_id=source_run_id)
-                        if source['task_id'] != step['task_id'] or source['environment_id'] != environment_id:
-                            raise TaskError('VALIDATION_EVIDENCE_INVALID', '结果来源的任务或环境不匹配')
-                        paths = {a['execution_path'] for a in source.get('attempts', [])
-                                 if a['step_id'] == ref['step_id'] and a['valid'] and a['status'] == 'SUCCEEDED'
-                                 and a.get('execution_path')}
-                        if len(paths) > 1 and not (source_paths or {}).get(ref['step_id']):
-                            raise TaskError('FLOW_INSTANCE_REQUIRED', '请选择前序结果的具体执行实例')
-                        value = await self.call('run.output', run_id=source_run_id, step_id=ref['step_id'],
-                                                output=ref.get('output', 'data'),
-                                                **({'execution_path': source_paths[ref['step_id']]}
-                                                   if source_paths and ref['step_id'] in source_paths else {}))
-                    else:
-                        if explicit_sources:
-                            raise TaskError('INPUT_MISSING', '请填写依赖值或选择前序结果来源')
-                        value = await self.previous_result(step['task_id'], ref['step_id'], environment_id, output=ref.get('output', 'data'))
+                    source = sources[ref['step_id']]
+                    candidates = source['candidates']
+                    selected = (result_sources or {}).get(ref['step_id'])
+                    if selected is not None:
+                        candidates = [candidate for candidate in candidates
+                                      if candidate['run_id'] == selected.get('run_id')
+                                      and candidate['execution_path'] == selected.get('execution_path')]
+                    if not candidates:
+                        raise TaskError('INPUT_MISSING', '前序步骤“' + source['name'] + '”没有可用结果，请先调试该步骤或填写依赖值')
+                    if len(candidates) > 1:
+                        raise TaskError('INPUT_SOURCE_AMBIGUOUS', '前序步骤“' + source['name'] + '”有多个结果，请选择需要的结果')
+                    chosen = candidates[0]
+                    value = await self.call('run.output', run_id=chosen['run_id'], step_id=ref['step_id'],
+                                            output=ref.get('output', 'data'),
+                                            **({'execution_path': chosen['execution_path']}
+                                               if chosen['execution_path'] else {}))
                 else:
                     value = {**configured, **inputs} if ref['source'] == 'task' else environment
                 inputs[key] = pointer(value, ref['pointer'])
@@ -237,11 +324,13 @@ class DesktopController:
         previous = await asyncio.to_thread(self.application.runs.stored, run_id)
         if previous['mode'] != 'TRIAL' or previous['trial_step_id'] != step['step_id']:
             raise TaskError('VALIDATION_EVIDENCE_INVALID')
-        inputs = json.loads(previous['inputs_json'])
-        if json.loads(previous['request_json']).get('flow_trial'):
+        request = json.loads(previous['request_json'])
+        inputs = {**request.get('initial_inputs', {}), **request.get('provided_task_inputs', {})}
+        if request.get('flow_trial'):
             from taskweave.core.validation import resolve
             environment, _ = self.application.runs.environment(previous['environment_id'])
-            inputs = resolve(step['bindings'], inputs, environment, lambda sid, output: self.application.runs.output(run_id, sid, output))
+            inputs = {**inputs, **resolve(step['bindings'], json.loads(previous['inputs_json']), environment,
+                                         lambda sid, output: self.application.runs.output(run_id, sid, output))}
         inputs.update(json.loads(previous['request_json']).get('step_inputs', {}).get(step['step_id'], {}))
         inputs.update(overrides or {})
         return await self.trial(step, inputs, previous['environment_id'], continue_session=True)
@@ -254,6 +343,7 @@ class DesktopController:
             if a["step_id"] == step["step_id"]
             and a["valid"]
             and a["status"] == "SUCCEEDED"
+            and a["content_hash"] == step["content_hash"]
         ]
         if run["mode"] != "TRIAL" or not attempts:
             raise TaskError("VALIDATION_EVIDENCE_INVALID")

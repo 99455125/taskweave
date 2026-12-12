@@ -138,7 +138,7 @@ class ModelLogTests(unittest.TestCase):
             messages = None
             contract = None
             def capabilities(self): return {'images': False}
-            async def complete(self, messages, specs, contract):
+            async def complete(self, messages, specs, contract, *, request_limit_bytes=None):
                 self.messages, self.contract = messages, contract
                 return ModelReply(structured_content={
                     'step_description':'填写账号密码并保存截图',
@@ -148,18 +148,18 @@ class ModelLogTests(unittest.TestCase):
             model=Model()
             with Application(home, model) as app:
                 app.dispatch('plugin.configure', {'plugin_id':'playwright','enabled':True})
-                environment=app.repo.save_environment(
+                environment=app.repositories.environments.save_environment(
                     'uat', {'login_url':'https://example.test'},
                     {'org_secret':'env:ORG_SECRET'},
                     descriptions={'login_url':'登录地址','org_secret':'登录密码'},
                 )['environment_id']
-                task=app.repo.create_task('登录', {'type':'object','properties':{
+                task=app.repositories.tasks.create_task('登录', {'type':'object','properties':{
                     'org_code':{'type':'string','description':'机构代码'},
                 }})['task_id']
                 capabilities=[key for key in app.registry.actions if key.startswith('playwright.')]
-                step=app.repo.save_step(task, {'step_description':'填写登录信息','step_notes':'保留页面','capabilities':capabilities,'step_content':'async def run(ctx, inputs):\n    return ctx.result()'})
+                step=app.repositories.steps.save_step(task, {'step_description':'填写登录信息','step_notes':'保留页面','capabilities':capabilities,'step_content':'async def run(ctx, inputs):\n    return ctx.result()'})
                 result=asyncio.run(app.authoring.generate_goal(
-                    step['step_id'], step['content_hash'], contexts=[{'kind':'text','content':'登录页'}], environment_id=environment,
+                    step['step_id'], step['content_hash'], contexts=[{'captures': [{'items': [{'kind':'text','content':'登录页'}]}]}], environment_id=environment,
                 ))
         self.assertEqual(result['step_description'],'填写账号密码并保存截图')
         self.assertEqual(result['step_notes'],'不填写验证码，不点击登录')
@@ -177,18 +177,18 @@ class ModelLogTests(unittest.TestCase):
     def test_ai_variable_catalog_contains_one_effective_definition_per_name(self):
         from taskweave.application.service import Application
         with tempfile.TemporaryDirectory() as home, Application(home) as app:
-            environment = app.repo.save_environment(
+            environment = app.repositories.environments.save_environment(
                 'uat', {'shared': 'environment', 'env_only': 'value'},
                 descriptions={'shared': '环境说明'},
             )['environment_id']
-            task = app.repo.create_task('变量覆盖', {
+            task = app.repositories.tasks.create_task('变量覆盖', {
                 'type': 'object',
                 'properties': {
                     'shared': {'type': 'string', 'description': '任务说明'},
                     'task_only': {'type': 'string', 'description': '任务变量'},
                 },
             })['task_id']
-            step = app.repo.save_step(task, {
+            step = app.repositories.steps.save_step(task, {
                 'step_description': '读取变量',
                 'input_schema': {
                     'type': 'object',
@@ -197,7 +197,7 @@ class ModelLogTests(unittest.TestCase):
                 },
                 'step_content': 'async def run(ctx, inputs):\n    return ctx.result(data=inputs["shared"])',
             })
-            catalog = app.authoring._variable_catalog(app.repo.step(step['step_id']), environment)
+            catalog = app.authoring._variable_catalog(app.repositories.steps.step(step['step_id']), environment)
             exported = asyncio.run(app.authoring.generate(
                 step['step_id'], step['content_hash'], environment_id=environment,
                 export_only=True,
@@ -213,7 +213,7 @@ class ModelLogTests(unittest.TestCase):
     def test_variable_catalog_preserves_schema_constraints_without_defaults(self):
         from taskweave.application.service import Application
         with tempfile.TemporaryDirectory() as home, Application(home) as app:
-            task = app.repo.create_task('约束', {
+            task = app.repositories.tasks.create_task('约束', {
                 'type': 'object',
                 'properties': {
                     'kind': {
@@ -224,8 +224,8 @@ class ModelLogTests(unittest.TestCase):
                 'required': ['kind'],
                 'additionalProperties': False,
             })['task_id']
-            step = app.repo.save_step(task, {'step_content': 'async def run(ctx, inputs):\n    return ctx.result(data=inputs)'})
-            item = app.authoring._variable_catalog(app.repo.step(step['step_id']), None)[0]
+            step = app.repositories.steps.save_step(task, {'step_content': 'async def run(ctx, inputs):\n    return ctx.result(data=inputs)'})
+            item = app.authoring._variable_catalog(app.repositories.steps.step(step['step_id']), None)[0]
         self.assertEqual(item['name'], 'kind')
         self.assertEqual(item['schema']['enum'], ['A', 'B'])
         self.assertEqual(item['schema']['format'], 'code')
@@ -239,14 +239,14 @@ class ModelLogTests(unittest.TestCase):
         class Model:
             messages = None
             def capabilities(self): return {'images':False}
-            async def complete(self,messages,specs,contract):
+            async def complete(self, messages, specs, contract, *, request_limit_bytes=None):
                 self.messages=json.loads(json.dumps(messages))
                 return ModelReply(source,'fixed')
         with tempfile.TemporaryDirectory() as home:
             model=Model()
             with Application(home,model) as app:
-                task=app.repo.create_task('repair')['task_id']
-                step=app.repo.save_step(task,{'step_description':'提交并验证','step_notes':'不要重新打开页面','step_content':source})
+                task=app.repositories.tasks.create_task('repair')['task_id']
+                step=app.repositories.steps.save_step(task,{'step_description':'提交并验证','step_notes':'不要重新打开页面','step_content':source})
                 asyncio.run(app.authoring.generate(
                     step['step_id'],step['content_hash'],feedback={'error_code':'FAILED'},repair_notes='使用当前标签页',
                 ))
@@ -272,19 +272,19 @@ class ModelLogTests(unittest.TestCase):
         class Model:
             calls = 0
             def capabilities(self): return {}
-            async def complete(self, messages, specs, contract):
+            async def complete(self, messages, specs, contract, *, request_limit_bytes=None):
                 self.calls += 1
-                action = 'demo.nonexistent' if self.calls == 1 else 'demo.echo'
+                action = 'fixture.nonexistent' if self.calls == 1 else 'fixture.echo'
                 return ModelReply('async def run(ctx, inputs):\n    return ctx.result(data=await ctx.call("'+action+'", inputs))')
         with tempfile.TemporaryDirectory() as home:
             model=Model()
-            with Application(home,model,registry_factory='taskweave.plugins.demo:build_registry') as app:
-                task=app.repo.create_task('test')['task_id']
-                step=app.repo.save_step(task,{'name':'test','capabilities':['demo.echo'],'step_content':'async def run(ctx, inputs):\n    return ctx.result(data=inputs)'})
+            with Application(home,model,registry_factory='tests._plugin_fixture:build_registry') as app:
+                task=app.repositories.tasks.create_task('test')['task_id']
+                step=app.repositories.steps.save_step(task,{'name':'test','capabilities':['fixture.echo'],'step_content':'async def run(ctx, inputs):\n    return ctx.result(data=inputs)'})
                 result=asyncio.run(app.authoring.generate(step['step_id'],step['content_hash']))
                 self.assertEqual(model.calls,2)
-                self.assertIn('demo.echo',result['proposed_content'])
-                self.assertNotIn('demo.echo',app.repo.step(step['step_id'])['step_content'])
+                self.assertIn('fixture.echo',result['proposed_content'])
+                self.assertNotIn('fixture.echo',app.repositories.steps.step(step['step_id'])['step_content'])
 
     def test_ai_conversation_logged_without_auth_header(self):
         model=HttpModel('https://api.deepseek.com/chat/completions','deepseek-flash','test-header-key')
@@ -301,24 +301,24 @@ class ModelLogTests(unittest.TestCase):
         from taskweave.application.service import Application
         from taskweave.core.ports import ModelReply
         from taskweave.core.validation import content_tree
-        from taskweave.infrastructure.storage import uid
+        from taskweave.infrastructure.sqlite_storage import uid
         source='async def run(ctx, inputs):\n    return ctx.result(data=inputs)'
         with self.assertRaises(TaskError) as error:
             content_tree('async def run(ctx, inputs):\n    return ctx.result(data=await ctx.call(action_id="browser.click", inputs={}))', ['playwright.page_click'])
         self.assertEqual(error.exception.code,'CAPABILITY_DENIED')
-        content_tree('async def run(ctx, inputs):\n    return ctx.result(data=await ctx.call(action_id="demo.echo", inputs={}))',['demo.echo'])
+        content_tree('async def run(ctx, inputs):\n    return ctx.result(data=await ctx.call(action_id="fixture.echo", inputs={}))',['fixture.echo'])
         class Model:
             def __init__(self): self.requests=[]
             def capabilities(self): return {}
-            async def complete(self,messages,specs,contract):
+            async def complete(self, messages, specs, contract, *, request_limit_bytes=None):
                 self.requests.append(json.loads(json.dumps(messages)))
                 return ModelReply(source,'previous repair suggestion')
         with tempfile.TemporaryDirectory() as home:
             model=Model()
             with Application(home,model) as app:
-                task=app.repo.create_task('test')['task_id']
-                one=app.repo.save_step(task,{'name':'one','step_content':source})
-                two=app.repo.save_step(task,{'name':'two','step_content':source})
+                task=app.repositories.tasks.create_task('test')['task_id']
+                one=app.repositories.steps.save_step(task,{'name':'one','step_content':source})
+                two=app.repositories.steps.save_step(task,{'name':'two','step_content':source})
                 asyncio.run(app.authoring.generate(one['step_id'],one['content_hash'],repair_notes='continue on existing page',use_history=True))
                 asyncio.run(app.authoring.generate(one['step_id'],one['content_hash'],repair_notes='second repair',use_history=True))
                 self.assertIn('continue on existing page',json.dumps(model.requests[-1]))
@@ -345,26 +345,26 @@ class ModelLogTests(unittest.TestCase):
         class Model:
             requests = []
             def capabilities(self): return {}
-            async def complete(model, messages, specs, contract):
+            async def complete(model, messages, specs, contract, *, request_limit_bytes=None):
                 model.requests.append(json.loads(json.dumps(messages)))
                 return ModelReply(source, 'repair')
         with tempfile.TemporaryDirectory() as home:
             model = Model()
             with Application(home, model) as app:
-                task = app.repo.create_task('history')['task_id']
-                step = app.repo.save_step(task, {'step_content': source})
+                task = app.repositories.tasks.create_task('history')['task_id']
+                step = app.repositories.steps.save_step(task, {'step_content': source})
                 for index in range(4):
                     context = {'kind': 'text', 'mime_type': 'application/json', 'source': 'plugin.page', 'content': json.dumps({'captured_at': str(index), 'elements': [{'label': 'x'*16000}]})}
-                    asyncio.run(app.authoring.generate(step['step_id'], step['content_hash'], contexts=[context], use_history=True, repair_notes='round '+str(index)))
+                    asyncio.run(app.authoring.generate(step['step_id'], step['content_hash'], contexts=[{'captures': [{'items': [context]}]}], use_history=True, repair_notes='round '+str(index)))
                 sent = [json.loads(m['content']) for m in model.requests[-1] if m['role'] == 'user']
                 self.assertEqual(len(sent), 4)
                 self.assertEqual([d['repair_notes'] for d in sent], ['round '+str(i) for i in range(4)])
-                self.assertIn('elements', json.loads(sent[-1]['contexts'][0]['content']))
-                self.assertIn('elements', json.loads(sent[0]['contexts'][0]['content']))
+                self.assertIn('elements', json.loads(sent[-1]['contexts'][0]['captures'][0]['items'][0]['content']))
+                self.assertIn('elements', json.loads(sent[0]['contexts'][0]['captures'][0]['items'][0]['content']))
                 self.assertNotIn('step_content', sent[0])
                 self.assertIn('step_content', sent[-1])
                 stored = [json.loads(m['content']) for m in app.authoring.conversations[step['step_id']] if m['role'] == 'user']
-                self.assertIn('elements', json.loads(stored[0]['contexts'][0]['content']))
+                self.assertIn('elements', json.loads(stored[0]['contexts'][0]['captures'][0]['items'][0]['content']))
 
     def test_trial_executes_latest_saved_draft(self):
         from taskweave.application.service import Application
@@ -372,12 +372,12 @@ class ModelLogTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as home:
             with Application(home) as app:
                 controller=DesktopController(app)
-                task=app.repo.create_task('test')['task_id']
-                old=app.repo.save_step(task, {'name':'step','step_content':'async def run(ctx, inputs):\n    return ctx.result(data={"value": 1})'})
+                task=app.repositories.tasks.create_task('test')['task_id']
+                old=app.repositories.steps.save_step(task, {'name':'step','step_content':'async def run(ctx, inputs):\n    return ctx.result(data={"value": 1})'})
                 first=asyncio.run(controller.trial(old,{}))
                 app.coordinator.wait(first['run_id'])
                 latest=asyncio.run(controller.save_draft(task,{**old,'step_content':'async def run(ctx, inputs):\n    return ctx.result(data={"value": 2})'},old))
                 second=asyncio.run(controller.repeat_trial(latest,first["run_id"]))
                 app.coordinator.wait(second['run_id'])
-                self.assertEqual(app.repo.read_output(second['run_id'],latest['step_id'],'data',app.registry), {'value':2})
-                self.assertEqual(app.repo.read_output(first['run_id'],old['step_id'],'data',app.registry), {'value':1})
+                self.assertEqual(app.repositories.results.read_output(second['run_id'],latest['step_id'],'data',app.registry), {'value':2})
+                self.assertEqual(app.repositories.results.read_output(first['run_id'],old['step_id'],'data',app.registry), {'value':1})

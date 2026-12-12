@@ -58,7 +58,7 @@ class ContextCardTests(unittest.TestCase):
 
         async def scenario():
             draft = ContextCaptureDraft()
-            entry = draft.append({'items': [{'source': 'demo.page', 'content': 'data'}]}, {}, False, label='页面')
+            entry = draft.append({'items': [{'source': 'fixture.page', 'content': 'data'}]}, {}, False, label='页面')
             with ui.column() as rows:
                 render_context_draft_rows(draft, AsyncMock(), lambda: None)
             carry = next(e for e in rows.descendants() if getattr(e, 'text', '') == '携带预览')
@@ -363,8 +363,8 @@ class ContextCardTests(unittest.TestCase):
     def test_context_cards_move_entries_and_keep_order_for_ai(self):
         async def scenario():
             entries = [
-                dict(context_id='a', provider_id='test.page', name='A', item={'content': 'A'}),
-                dict(context_id='b', provider_id='test.page', name='B', item={'content': 'B'}),
+                dict(context_id='a', provider_id='test.page', name='A', captures=[{'items': [{'content': 'A'}]}]),
+                dict(context_id='b', provider_id='test.page', name='B', captures=[{'items': [{'content': 'B'}]}]),
             ]
             moved = entries[1]
             move = AsyncMock()
@@ -372,7 +372,7 @@ class ContextCardTests(unittest.TestCase):
             await cards.move_entry(moved, 'up')
             move.assert_awaited_once_with(moved, 'up')
             self.assertEqual([item['context_id'] for item in cards.entries], ['b', 'a'])
-            self.assertEqual([item['content'] for item in context_ai_items(cards.entries)], ['B', 'A'])
+            self.assertEqual([group['captures'][0]['items'][0]['content'] for group in context_ai_items(cards.entries)], ['B', 'A'])
             cards.panel.delete()
         self.run_scenario(scenario)
 

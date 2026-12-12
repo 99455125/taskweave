@@ -116,11 +116,9 @@ class StepRepository:
         normalize_flow(graph, [{"step_id": sid} for sid in ids])
         encoded = dumps(graph)
         if encoded != task[0]:
-            linear = is_linear_flow(graph)
             db.execute(
-                "UPDATE tasks SET graph_json=?,flow_validation_state=?,flow_verified_hash=?,updated_at=? WHERE task_id=?",
-                (encoded, "VALIDATED" if linear else "DRAFT",
-                 fingerprint(graph) if linear else None, now(), task_id),
+                "UPDATE tasks SET graph_json=?,updated_at=? WHERE task_id=?",
+                (encoded, now(), task_id),
             )
 
     def reorder(self, task_id, step_ids):

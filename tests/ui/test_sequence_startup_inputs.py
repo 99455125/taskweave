@@ -9,6 +9,8 @@ from nicegui import ui
 from nicegui.client import Client
 from nicegui.page import page
 
+from taskweave.core.sequence_flow import linear_flow
+from taskweave.core.validation import TaskError
 from taskweave.desktop.pages.sequences import SequencesPage
 from tests._core_fixture import CoreFixture
 from taskweave.desktop.controller import DesktopController
@@ -35,10 +37,10 @@ class SequenceStartupInputsUITests(unittest.TestCase):
                     'automatic': {'literal': 'derived'}}, 'input_schema': {'type': 'object', 'properties': {
                         'value': {'type': 'integer'}, 'optional': {'type': 'string'},
                         'automatic': {'type': 'string'}}, 'required': ['value']}}]}
+                nodes = [{'node_id': nid, 'task_id': 'task', 'environment_id': None, 'inputs': {}, 'step_inputs': {}}
+                         for nid in ['first', 'second']]
                 editor.draft.load({'sequence_id': 'combo', 'revision': 1, 'name': '组合', 'description': '',
-                    'input_schema': {'type': 'object'}, 'nodes': [
-                        {'node_id': nid, 'task_id': 'task', 'environment_id': None, 'inputs': {}, 'step_inputs': {}}
-                        for nid in ['first', 'second']]})
+                                   'input_schema': {'type': 'object'}, 'nodes': nodes, 'flow': linear_flow(nodes)})
                 await editor.launch_dialog()
                 dialog = next(el for el in client.elements.values() if isinstance(el, ui.dialog) and el.value)
                 groups = [el for el in dialog.descendants() if isinstance(el, ui.expansion)
@@ -51,7 +53,14 @@ class SequenceStartupInputsUITests(unittest.TestCase):
                     number.set_value(value)
                     labels = [el.props.get('label', '') for el in step.descendants()]
                     self.assertFalse(any('automatic' in label for label in labels))
+                editor.draft.launch_inputs_text = '{'
+                with self.assertRaisesRegex(TaskError, 'JSON'):
+                    await callbacks['开始调试']()
+                self.assertTrue(dialog.value)
+                self.assertEqual(editor.draft.launch_inputs_text, '{')
+                editor.draft.launch_inputs_text = '{}'
                 await callbacks['开始调试']()
+                self.assertFalse(dialog.value)
                 launch = next(kwargs for operation, kwargs in calls if operation == 'sequence.trial')
                 self.assertEqual(launch['node_step_inputs'], {
                     'first': {'step': {'value': 11}}, 'second': {'step': {'value': 22}}})
@@ -66,7 +75,7 @@ class SequenceStartupInputsUITests(unittest.TestCase):
 class SequenceStartupDefaultTests(CoreFixture):
     def test_task_mapping_preserves_editable_step_default_but_hides_direct_bindings(self):
         task_schema = {'type': 'object', 'properties': {'x': {'type': 'integer'}}}
-        task = self.app.repo.create_task('自动任务输入', task_schema)['task_id']
+        task = self.app.repositories.tasks.create_task('自动任务输入', task_schema)['task_id']
         step_schema = {'type': 'object', 'properties': {'x': {'type': 'integer', 'default': 7}}}
         local = self.step(task, name='本地默认值', input_schema=step_schema)
         bound = self.step(task, name='直接绑定', input_schema=step_schema, bindings={'x': {'literal': 4}})

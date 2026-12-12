@@ -5,7 +5,9 @@ from unittest.mock import AsyncMock
 from playwright.async_api import async_playwright
 from taskweave.plugins.sdk import ContextRecordingCommand
 from taskweave.core.validation import TaskError
-from taskweave_playwright import PlaywrightPlugin, _live_context_targets, locate
+from taskweave_playwright import PlaywrightPlugin
+from taskweave_playwright.session import _live_context_targets
+from taskweave_playwright.locators import locate
 
 class PlaywrightRecordingTests(unittest.IsolatedAsyncioTestCase):
     async def test_after_state_does_not_use_recycled_token_from_new_document(self):
@@ -39,13 +41,13 @@ class PlaywrightRecordingTests(unittest.IsolatedAsyncioTestCase):
         old_document = await self.page.evaluate('(ns)=>window[ns].document_id', recorder.namespace)
         self.assertIsInstance(old_document, str)
         entered, release = asyncio.Event(), asyncio.Event()
-        from taskweave_playwright import snapshot
+        from taskweave_playwright.locators import snapshot
         async def delayed_snapshot(page, **kwargs):
             entered.set()
             await release.wait()
             return await snapshot(page, **kwargs)
         try:
-            with patch('taskweave_playwright.snapshot', side_effect=delayed_snapshot):
+            with patch('taskweave_playwright.locators.snapshot', side_effect=delayed_snapshot):
                 pending = asyncio.create_task(recorder.baseline(recording, self.page, old_document))
                 await entered.wait()
                 await self.page.goto('data:text/html,<button>另一个页面</button>')

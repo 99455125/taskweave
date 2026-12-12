@@ -210,8 +210,8 @@ class TasksPageTests(unittest.TestCase):
         from taskweave.desktop.workbench import Workbench
 
         with tempfile.TemporaryDirectory() as home, Application(home) as app:
-            task = app.repo.create_task("草稿保护任务", {"type": "object"})
-            step = app.repo.save_step(task["task_id"], {
+            task = app.repositories.tasks.create_task("草稿保护任务", {"type": "object"})
+            step = app.repositories.steps.save_step(task["task_id"], {
                 "name": "原步骤", "step_content": "async def run(ctx, inputs):\n    return ctx.result(data=inputs)",
             })
             client = Client(nice_page("/task-organization-draft"))
@@ -241,7 +241,7 @@ class TasksPageTests(unittest.TestCase):
                         self.assertFalse(controls["name"].is_deleted)
                         self.assertTrue(workbench._step_editor_is_dirty())
                         self.assertEqual(controls["name"].value, "未保存的新步骤名")
-                        self.assertEqual(app.repo.step(step["step_id"])["name"], "原步骤")
+                        self.assertEqual(app.repositories.steps.step(step["step_id"])["name"], "原步骤")
                         saved_task = next(row for row in app.dispatch("task.list", {}) if row["task_id"] == task["task_id"])
                         self.assertEqual(saved_task["is_favorite"], 1)
 
@@ -258,7 +258,7 @@ class TasksPageTests(unittest.TestCase):
                         self.assertIs(workbench.edit_controls, controls)
                         self.assertTrue(workbench._step_editor_is_dirty())
                         self.assertEqual(controls["name"].value, "未保存的新步骤名")
-                        self.assertEqual(app.repo.step(step["step_id"])["name"], "原步骤")
+                        self.assertEqual(app.repositories.steps.step(step["step_id"])["name"], "原步骤")
                         category_choice = next((element for element in client.elements.values()
                             if isinstance(element, ui.select) and element._props.get('label') == '分类'
                             and not element.is_deleted), None)

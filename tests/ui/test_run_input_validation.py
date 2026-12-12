@@ -3,7 +3,8 @@
 import unittest
 from types import SimpleNamespace
 
-from taskweave.desktop.components.run_inputs import input_validation
+from taskweave.presentation.debug import TrialInputDraft
+from taskweave.presentation.inputs import InputSubmission
 from taskweave.desktop.components.run_inputs import RunInputDialog
 from unittest.mock import AsyncMock
 import asyncio
@@ -189,6 +190,22 @@ class RunInputValidationTests(unittest.TestCase):
             apply_inputs=AsyncMock(), invalidate_signatures=AsyncMock())
         return dialog, state, entries, forms, identity, controller, run
 
+    def test_progress_reads_original_schema_when_opening_input(self):
+        async def scenario():
+            dialog, _, entries, forms, _, controller, run = self.input_fixture()
+            header = {'id': 'request-a', 'scope': 'task', 'step_id': 'step-a'}
+            progress = {**run, 'waiting_input_header': header,
+                        'definition_json': json.dumps({'steps': [{'step_id': 'step-a', 'name': 'Step'}]})}
+            controller.call.return_value = run
+            await dialog.show(progress)
+            controller.call.assert_not_awaited()
+            controller.run_request.assert_not_awaited()
+            await self.open_entry(entries)
+            controller.run_request.assert_awaited_once_with('run-a')
+            controller.call.assert_awaited_once_with('run.get', run_id='run-a', projection='snapshot')
+            self.assertIn('input_schema', forms.await_args.args[0])
+        self.in_client(scenario)
+
     def test_real_paused_run_input_submission_resumes_original_target(self):
         from taskweave.application.service import Application
         from taskweave.desktop.controller import DesktopController
@@ -207,13 +224,13 @@ class RunInputValidationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="taskweave-home-input-") as home:
             app = Application(home)
             try:
-                task = app.repo.create_task("frozen input", {"type": "object", "properties": {"org": {"type": "string"}}, "required": ["org"]})
-                step = app.repo.save_step(task["task_id"], {"name": "local", "step_content": 'async def run(ctx, inputs):\n    return ctx.result(data={"org": inputs["org"]})\n'})
+                task = app.repositories.tasks.create_task("frozen input", {"type": "object", "properties": {"org": {"type": "string"}}, "required": ["org"]})
+                step = app.repositories.steps.save_step(task["task_id"], {"name": "local", "step_content": 'async def run(ctx, inputs):\n    return ctx.result(data={"org": inputs["org"]})\n'})
                 app.confirm_step_manual(step["step_id"], step["content_hash"])
                 run = app.create_run(task["task_id"], defer_inputs=True)
                 app.coordinator.start(run["run_id"], "pause-for-input", mode="UNTIL", target_step_id=step["step_id"])
                 self.assertEqual(app.coordinator.wait(run["run_id"], timeout=10)["status"], "PAUSED")
-                result = asyncio.run(submit(app, app.repo.run_details(run["run_id"])))
+                result = asyncio.run(submit(app, app.repositories.runs.run_details(run["run_id"])))
                 self.assertEqual(result["status"], "SUCCEEDED")
                 request = app.runs.request(run["run_id"])
                 self.assertEqual(request["last_command"]["mode"], "UNTIL")
@@ -304,18 +321,13 @@ class RunInputValidationTests(unittest.TestCase):
         asyncio.run(scenario())
 
     def test_missing_value_is_reported_without_revalidating_through_the_form(self):
-        control = SimpleNamespace(value="")
-        form = SimpleNamespace(
-            task_form=SimpleNamespace(controls={"org": ("string", control)}),
-            step_form=SimpleNamespace(controls={}),
-            task_values=lambda: (_ for _ in ()).throw(ValueError("org required")) if not control.value else {"org": control.value},
-            step_values=lambda: {},
-        )
         schema = {"type": "object", "properties": {"org": {"type": "string"}}, "required": ["org"]}
-
-        self.assertEqual(input_validation(form, "task", schema), ["org"])
-        control.value = "org-1"
-        self.assertEqual(input_validation(form, "task", schema, {"type": "object", "properties": {}, "required": []}), [])
+        draft = TrialInputDraft()
+        draft.task.configure(schema, {})
+        submission = InputSubmission({}, None, {'scope': 'task', 'schema': schema, 'step_id': None}, draft)
+        self.assertEqual(submission.issues(), ["org"])
+        draft.task.change("org", "org-1")
+        self.assertEqual(submission.issues(), [])
 
 
 if __name__ == "__main__":

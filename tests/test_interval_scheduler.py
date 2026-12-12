@@ -4,7 +4,7 @@ import json
 import time
 from taskweave.application.service import Application
 from taskweave.core.validation import TaskError, normalize_step
-from taskweave.infrastructure.storage import uid
+from taskweave.infrastructure.sqlite_storage import uid
 from tests._runtime_fixture import RuntimeFixture
 
 class IntervalSchedulerTests(RuntimeFixture):
@@ -76,7 +76,7 @@ class IntervalSchedulerTests(RuntimeFixture):
         )
         self.step(1)
         # Trial passes but formal binding deliberately fails.
-        first = self.app.repo.save_step(
+        first = self.app.repositories.steps.save_step(
             self.task,
             {**first, "bindings": {"pass": {"literal": False}}},
             first["step_id"],

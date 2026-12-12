@@ -30,12 +30,9 @@ class TaskUseCases:
     def flow(self, task_id): return self.tasks.flow(task_id)
     def describe_flow(self, task_id):
         return {"flow": self.tasks.flow(task_id),
-                "definition_hash": self.tasks.definition_hash(task_id),
-                "confirmed": self.tasks.flow_is_confirmed(task_id)}
+                "definition_hash": self.tasks.definition_hash(task_id)}
     def save_flow(self, task_id, flow, expected_hash):
         return self.tasks.save_flow(task_id, flow, expected_hash)
-    def confirm_flow(self, task_id, expected_hash):
-        return self.tasks.confirm_flow(task_id, expected_hash)
     def list(self) -> list[TaskRecord]: return self.tasks.list_tasks()
     def update(self, task_id, name, input_schema, description=""):
         return self.tasks.update_task(task_id, name, input_schema, description)
@@ -59,7 +56,6 @@ class TaskUseCases:
         )
 
     def clear_runs(self, task_id):
-        self._assert_not_in_sequence(task_id)
         result = self.coordinator.clear_task_runs(task_id)
         for step in self.steps.steps(task_id):
             self.authoring.reset_conversation(step["step_id"])

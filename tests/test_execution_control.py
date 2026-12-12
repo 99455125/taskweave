@@ -4,10 +4,51 @@ import time
 from unittest.mock import patch
 from taskweave.application.service import Application
 from taskweave.core.validation import TaskError
-from taskweave.infrastructure.storage import uid
+from taskweave.infrastructure.sqlite_storage import uid
 from tests._core_fixture import CoreFixture
 
 class ExecutionControlTests(CoreFixture):
+    def test_single_step_can_be_enabled_during_execution_and_disabled_while_paused(self):
+        task = self.task()
+        steps = [
+            self.step(task, source='async def run(ctx, inputs):\n    return ctx.result(data={})\n')
+            for _ in range(3)
+        ]
+        for step in steps:
+            self.app.steps.confirm_manual(step["step_id"], step["content_hash"])
+        run_id = self.app.runs.create(task)["run_id"]
+        coordinator = self.app.coordinator._for_run(run_id)
+        entered = threading.Event()
+        release = threading.Event()
+        execute = coordinator._execute_attempt
+
+        def hold_first_step(run, step, *args):
+            if step["step_id"] == steps[0]["step_id"]:
+                entered.set()
+                if not release.wait(10):
+                    raise TimeoutError("test did not release the first step")
+            return execute(run, step, *args)
+
+        with patch.object(coordinator, "_execute_attempt", side_effect=hold_first_step):
+            self.app.runs.start(run_id, uid())
+            try:
+                self.assertTrue(entered.wait(10))
+                self.app.runs.control(run_id, uid(), "set_single_step", enabled=True)
+            finally:
+                release.set()
+            paused = self.app.runs.wait(run_id)
+        self.assertEqual(paused["status"], "PAUSED")
+        self.assertEqual(len(paused["attempts"]), 1)
+
+        self.app.runs.start(run_id, uid())
+        paused = self.app.runs.wait(run_id)
+        self.assertEqual(paused["status"], "PAUSED")
+        self.assertEqual(len(paused["attempts"]), 2)
+        self.app.runs.control(run_id, uid(), "set_single_step", enabled=False)
+        self.assertEqual(self.app.runs.get(run_id)["status"], "PAUSED")
+        self.app.runs.start(run_id, uid())
+        self.assertEqual(self.app.runs.wait(run_id)["status"], "SUCCEEDED")
+
     def test_pause_restart_continue_and_edit_lock(self):
         task = self.task()
         one = self.confirm(self.step(task, bindings={"v": {"literal": 42}}), {"v": 42})
@@ -30,15 +71,15 @@ class ExecutionControlTests(CoreFixture):
         self.app.coordinator.start(run["run_id"], uid(), mode="NEXT")
         self.assertEqual(self.app.coordinator.wait(run["run_id"])["status"], "PAUSED")
         with self.assertRaisesRegex(TaskError, "End the active"):
-            self.app.repo.save_step(task, one, one["step_id"], one["content_hash"])
+            self.app.repositories.steps.save_step(task, one, one["step_id"], one["content_hash"])
         self.app.close()
-        self.app = Application(self.home, registry_factory="taskweave.plugins.demo:build_registry")
+        self.app = Application(self.home, registry_factory="tests._plugin_fixture:build_registry")
         self.app.coordinator.start(run["run_id"], uid())
         self.assertEqual(
             self.app.coordinator.wait(run["run_id"])["status"], "SUCCEEDED"
         )
         self.assertEqual(
-            self.app.repo.read_output(run["run_id"], two["step_id"]), {"v": 42}
+            self.app.repositories.results.read_output(run["run_id"], two["step_id"]), {"v": 42}
         )
 
     def test_failure_stops_then_explicit_retry_records_attempt(self):
@@ -83,7 +124,7 @@ class ExecutionControlTests(CoreFixture):
             self.app.trial_step(step["step_id"], {"x": 1}, cmd)
         self.app.confirm_step(
             step["step_id"],
-            self.app.repo.run_details(a["run_id"])["attempts"][0]["attempt_id"],
+            self.app.repositories.runs.run_details(a["run_id"])["attempts"][0]["attempt_id"],
             step["content_hash"],
         )
         run = self.app.create_run(task)
@@ -127,8 +168,8 @@ class ExecutionControlTests(CoreFixture):
         task = self.task()
         step = self.step(
             task,
-            'async def run(ctx, inputs):\n    await ctx.call("demo.wait", {"seconds": 1})\n    return ctx.result()',
-            capabilities=['demo.wait'],
+            'async def run(ctx, inputs):\n    await ctx.call("fixture.wait", {"seconds": 1})\n    return ctx.result()',
+            capabilities=['fixture.wait'],
         )
         self.app.confirm_step_manual(step['step_id'], step['content_hash'])
         self.app.coordinator.set_max_concurrency(1)
@@ -142,12 +183,12 @@ class ExecutionControlTests(CoreFixture):
 
     def test_worker_kill_unknown_requires_reconciliation(self):
         task = self.task()
-        source = 'async def run(ctx, inputs):\n    await ctx.call("demo.wait", inputs)\n    return ctx.result()\n'
+        source = 'async def run(ctx, inputs):\n    await ctx.call("fixture.wait", inputs)\n    return ctx.result()\n'
         self.confirm(
             self.step(
                 task,
                 source,
-                capabilities=["demo.wait"],
+                capabilities=["fixture.wait"],
                 bindings={
                     "seconds": {"ref": {"source": "task", "pointer": "/seconds"}}
                 },
@@ -176,12 +217,12 @@ class ExecutionControlTests(CoreFixture):
 
     def test_pause_cancel_and_timeout(self):
         task = self.task()
-        source = 'async def run(ctx, inputs):\n    await ctx.call("demo.wait", {"seconds": inputs["seconds"]})\n    return ctx.result()\n'
+        source = 'async def run(ctx, inputs):\n    await ctx.call("fixture.wait", {"seconds": inputs["seconds"]})\n    return ctx.result()\n'
         self.confirm(
             self.step(
                 task,
                 source,
-                capabilities=["demo.wait"],
+                capabilities=["fixture.wait"],
                 bindings={"seconds": {"literal": 1}},
             ),
             {"seconds": 0},
@@ -241,7 +282,7 @@ class ExecutionControlTests(CoreFixture):
         )
         done = self.app.coordinator.wait(run["run_id"])
         with self.assertRaises(TaskError):
-            self.app.repo.read_output(run["run_id"], two["step_id"])
+            self.app.repositories.results.read_output(run["run_id"], two["step_id"])
         self.assertEqual(len(done["attempts"]), 3)
         self.assertEqual(sum(a["valid"] for a in done["attempts"]), 1)
 
@@ -253,16 +294,16 @@ class ExecutionControlTests(CoreFixture):
         def lost_ack(*args):
             raise RuntimeError("Simulated coordinator ACK failure")
 
-        with patch.object(self.app.repo.repositories.runs, "finish_attempt", side_effect=lost_ack):
+        with patch.object(self.app.repositories.runs, "finish_attempt", side_effect=lost_ack):
             self.app.coordinator.start(run["run_id"], uid())
             done = self.app.coordinator.wait(run["run_id"])
         self.assertEqual(done["status"], "INTERRUPTED")
         # The application retains RUNNING when a receipt exists but ACK cannot commit.
         self.assertEqual(done["attempts"][0]["status"], "RUNNING")
         self.app.close()
-        self.app = Application(self.home, registry_factory="taskweave.plugins.demo:build_registry")
+        self.app = Application(self.home, registry_factory="tests._plugin_fixture:build_registry")
         self.assertEqual(
-            self.app.repo.run_details(run["run_id"])["attempts"][0]["status"],
+            self.app.repositories.runs.run_details(run["run_id"])["attempts"][0]["status"],
             "SUCCEEDED",
         )
         self.app.coordinator.start(run["run_id"], uid())

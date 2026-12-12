@@ -16,8 +16,8 @@ from taskweave.desktop.controller import DesktopController
 from taskweave.desktop.workbench import Workbench
 from tests.test_local_codegen import recorded_capture
 app=Application(sys.argv[1],registry_factory='tests.test_local_codegen:build_registry')
-task=app.repo.create_task('Code generation acceptance')
-step=app.repo.save_step(task['task_id'],{'name':'Search order','capabilities':list(app.registry.actions),
+task=app.repositories.tasks.create_task('Code generation acceptance')
+step=app.repositories.steps.save_step(task['task_id'],{'name':'Search order','capabilities':list(app.registry.actions),
  'step_content':'async def run(ctx, inputs):\\n    return ctx.result(data=inputs)\\n',
  'input_schema':{'type':'object','properties':{'order_no':{'type':'string'}}}})
 app.contexts.save(step['step_id'],'playwright.page','Order recording','draft',recorded_capture()['items'])

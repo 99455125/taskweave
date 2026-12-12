@@ -6,7 +6,7 @@ from .context import REQUEST,collect_project
 
 class UniappPlugin:
     def __init__(self):self.evidence=Evidence();self.provider=ProjectProvider(self.evidence)
-    def manifest(self):return {'id':'uniapp','api_version':1,'package_version':'0.1.0','core_requires':'>=0.1,<1','dependencies':{},'config_variables':[{'key':'uniapp_config','type':'json','required':True,'description':'Explicit project root, CLI/HBuilderX tools/scripts/output/report mappings and secret references'}],'context_requests':{'uniapp.project':REQUEST}}
+    def manifest(self):return {'id':'uniapp','api_version':1,'package_version':'0.1.0','core_requires':'>=0.0.1,<1','dependencies':{},'config_variables':[{'key':'uniapp_config','type':'json','required':True,'description':'Explicit project root, CLI/HBuilderX tools/scripts/output/report mappings and secret references'}],'context_requests':{'uniapp.project':REQUEST}}
     def actions(self):return {'uniapp.'+name:Action(name,self.provider) for name in DEFINITIONS}
     def tools(self):return {'uniapp.inspect_project':InspectTool(self.provider)}
     def resource_providers(self):return {'uniapp.project':self.provider}

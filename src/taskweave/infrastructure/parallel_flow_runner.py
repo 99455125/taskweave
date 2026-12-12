@@ -40,7 +40,7 @@ class ParallelFlowRunner(FlowRunner):
         c = self.coordinator
         if resource_path not in c.branch_workers:
             c.branch_workers[resource_path] = BranchWorker(
-                c.runs, c.tasks, c.steps, c.environments, c.results, c.registry, c.factory, c.home,
+                c.tasks, c.steps, c.environments, c.results, c.registry, c.factory, c.home,
                 recover=False, queries=c.queries, events=c.events, leases=c.leases,
                 writes=c.writes, flow_runs=c.flow_runs)
             c.branch_workers[resource_path].execution_capacity = c.execution_capacity
@@ -87,6 +87,7 @@ class ParallelFlowRunner(FlowRunner):
         waiting = {}
         active = {}
         stopped = False
+        completed_step = False
         reached = False
         capacity = c.max_parallel_actions
         with ThreadPoolExecutor(max_workers=capacity, thread_name_prefix="flow-branch") as executor:
@@ -103,18 +104,21 @@ class ParallelFlowRunner(FlowRunner):
                     self._consume(run_id, flow, action, attempt)
                     if attempt["status"] != "SUCCEEDED":
                         blocked[action["execution_path"]] = worker.outcome or "FAILED"
-                    elif mode == "NEXT" or action["step_id"] in {target, trial_target}:
-                        stopped = True
-                        reached = action["step_id"] in {target, trial_target}
+                    else:
+                        completed_step = True
+                        if mode == "NEXT" or action["step_id"] in {target, trial_target}:
+                            stopped = True
+                            reached = action["step_id"] in {target, trial_target}
+                single_step_boundary = completed_step and c.single_step_enabled(run_id)
                 if c.cancel.is_set():
                     for worker in list(c.branch_workers.values()):
                         worker.cancel.set()
-                halted = stopped or c.cancel.is_set() or c.pause_requested.is_set() or c.closing
+                halted = stopped or single_step_boundary or c.cancel.is_set() or c.pause_requested.is_set() or c.closing
                 if halted and not active:
                     if blocked and not c.cancel.is_set():
                         c._done(run_id, "INTERRUPTED" if "INTERRUPTED" in blocked.values() else "FAILED")
                         return
-                    if stopped and not c.cancel.is_set() and not c.pause_requested.is_set() and not c.closing and not trial_target:
+                    if (stopped or single_step_boundary) and not c.cancel.is_set() and not c.pause_requested.is_set() and not c.closing and not trial_target:
                         while True:
                             boundary = self._decide(run, flow)
                             if boundary is None:
@@ -194,6 +198,9 @@ class ParallelFlowRunner(FlowRunner):
                     with c.lock:
                         if c.cancel.is_set() or c.pause_requested.is_set() or c.closing:
                             break
+                        if (active or completed_step) and c.single_step_enabled(run_id):
+                            changed = changed or completed_step
+                            break
                         if c.execution_capacity is not None and not c.execution_capacity.try_acquire():
                             capacity_waiting = True
                             continue
@@ -204,6 +211,7 @@ class ParallelFlowRunner(FlowRunner):
                             worker.resource_path = context.get("resource_path", "/")
                             worker.cancel.clear()
                             worker.outcome = None
+                            c.flow_runs.checkpoint(run_id, step["step_id"])
                             future = executor.submit(worker._attempt, run, step, execution_path=path,
                                 execution_slot_reserved=True,
                                 input_resolver=lambda current, action_step, context=context: self._inputs(current, action_step, context))

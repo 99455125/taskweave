@@ -50,21 +50,23 @@ class DevopsDiscoveryTests(unittest.TestCase):
 
     def test_baota_entry_point_and_contract(self):
         entries=list(entry_points(group='taskweave.plugins'))
-        if not any(entry.name=='baota_dashboard' for entry in entries):
-            self.skipTest('baota_dashboard extra not installed')
-        plugin=next(entry.load() for entry in entries if entry.name=='baota_dashboard')()
+        names = {entry.name for entry in entries}
+        self.assertNotIn('baota_dashboard', names)
+        if 'bt_panel' not in names:
+            self.skipTest('bt_panel extra not installed')
+        plugin=next(entry.load() for entry in entries if entry.name=='bt_panel')()
         registry=Registry([plugin])
-        self.assertEqual(registry.versions,{'baota_dashboard':'0.1.0'})
+        self.assertEqual(registry.versions,{'bt_panel':'0.1.0'})
         self.assertEqual(len(registry.actions),33)
-        self.assertEqual(set(registry.providers),{'baota_dashboard.connection'})
-        self.assertEqual(set(registry.handlers),{'baota_dashboard.json','baota_dashboard.operation_failure'})
-        self.assertEqual(set(registry.tools),{'baota_dashboard.inspect_sites'})
+        self.assertEqual(set(registry.providers),{'bt_panel.connection'})
+        self.assertEqual(set(registry.handlers),{'bt_panel.json','bt_panel.operation_failure'})
+        self.assertEqual(set(registry.tools),{'bt_panel.inspect_sites'})
         registry.contributions(list(registry.actions))
         for action in registry.actions.values():
-            self.assertEqual(action.spec.resource_ids,('baota_dashboard.connection',))
+            self.assertEqual(action.spec.resource_ids,('bt_panel.connection',))
             with self.assertRaises(TaskError): validate({'unexpected':True},action.spec.input_schema)
             if action.spec.effect=='WRITE': self.assertFalse(action.spec.retry_safe)
-        self.assertIn('baota_dashboard.site',plugin.authoring(list(registry.actions)).context_provider_ids)
+        self.assertIn('bt_panel.site',plugin.authoring(list(registry.actions)).context_provider_ids)
 
     def test_wordpress_entry_point_and_contract(self):
         entries=list(entry_points(group='taskweave.plugins'))
@@ -98,14 +100,17 @@ class DevopsDiscoveryTests(unittest.TestCase):
 
     def test_wechat_entry_point_and_contract(self):
         entries=list(entry_points(group='taskweave.plugins'))
-        plugin=next(entry.load() for entry in entries if entry.name=='wechat_dev')()
+        names = {entry.name for entry in entries}
+        self.assertIn('miniprogram', names)
+        self.assertNotIn('wechat_dev', names)
+        plugin=next(entry.load() for entry in entries if entry.name=='miniprogram')()
         registry=Registry([plugin])
-        from tests.test_wechat_dev import NAMES,MINIMUM,RELEASE_NAMES
-        self.assertEqual(registry.versions,{'wechat_dev':'0.1.0'})
-        self.assertEqual(set(registry.actions),{'wechat_dev.'+name for name in NAMES+RELEASE_NAMES})
-        self.assertEqual(set(registry.providers),{'wechat_dev.simulator'})
-        self.assertEqual(set(registry.handlers),{'wechat_dev.file','wechat_dev.image','wechat_dev.json','wechat_dev.operation_failure'})
-        self.assertIn('wechat_dev.screenshot',registry.views)
+        from tests.test_miniprogram import NAMES,MINIMUM,RELEASE_NAMES
+        self.assertEqual(registry.versions,{'miniprogram':'0.1.0'})
+        self.assertEqual(set(registry.actions),{'miniprogram.'+name for name in NAMES+RELEASE_NAMES})
+        self.assertEqual(set(registry.providers),{'miniprogram.simulator'})
+        self.assertEqual(set(registry.handlers),{'miniprogram.file','miniprogram.image','miniprogram.json','miniprogram.operation_failure'})
+        self.assertIn('miniprogram.screenshot',registry.views)
         registry.contributions(list(registry.actions))
         for action in registry.actions.values():
             valid=MINIMUM[action.name];validate(valid,action.spec.input_schema)
@@ -127,39 +132,39 @@ APPROVED_DEVOPS_ACTIONS = {'process': ['process.check_environment', 'process.run
          'ssh.mkdir',
          'ssh.move',
          'ssh.remove'],
- 'baota_dashboard': ['baota_dashboard.check_connection',
-                     'baota_dashboard.system_status',
-                     'baota_dashboard.list_software',
-                     'baota_dashboard.list_php_versions',
-                     'baota_dashboard.list_sites',
-                     'baota_dashboard.create_site',
-                     'baota_dashboard.configure_site',
-                     'baota_dashboard.set_site_status',
-                     'baota_dashboard.list_domains',
-                     'baota_dashboard.add_domain',
-                     'baota_dashboard.remove_domain',
-                     'baota_dashboard.get_site_config',
-                     'baota_dashboard.set_site_config',
-                     'baota_dashboard.get_rewrite',
-                     'baota_dashboard.set_rewrite',
-                     'baota_dashboard.set_php_version',
-                     'baota_dashboard.check_config',
-                     'baota_dashboard.reload_service',
-                     'baota_dashboard.list_databases',
-                     'baota_dashboard.create_database',
-                     'baota_dashboard.set_database_credentials',
-                     'baota_dashboard.set_database_access',
-                     'baota_dashboard.delete_database',
-                     'baota_dashboard.get_certificate',
-                     'baota_dashboard.deploy_certificate',
-                     'baota_dashboard.request_certificate',
-                     'baota_dashboard.renew_certificate',
-                     'baota_dashboard.set_https',
-                     'baota_dashboard.create_backup',
-                     'baota_dashboard.list_backups',
-                     'baota_dashboard.restore_backup',
-                     'baota_dashboard.task_status',
-                     'baota_dashboard.read_logs'],
+ 'bt_panel': ['bt_panel.check_connection',
+                     'bt_panel.system_status',
+                     'bt_panel.list_software',
+                     'bt_panel.list_php_versions',
+                     'bt_panel.list_sites',
+                     'bt_panel.create_site',
+                     'bt_panel.configure_site',
+                     'bt_panel.set_site_status',
+                     'bt_panel.list_domains',
+                     'bt_panel.add_domain',
+                     'bt_panel.remove_domain',
+                     'bt_panel.get_site_config',
+                     'bt_panel.set_site_config',
+                     'bt_panel.get_rewrite',
+                     'bt_panel.set_rewrite',
+                     'bt_panel.set_php_version',
+                     'bt_panel.check_config',
+                     'bt_panel.reload_service',
+                     'bt_panel.list_databases',
+                     'bt_panel.create_database',
+                     'bt_panel.set_database_credentials',
+                     'bt_panel.set_database_access',
+                     'bt_panel.delete_database',
+                     'bt_panel.get_certificate',
+                     'bt_panel.deploy_certificate',
+                     'bt_panel.request_certificate',
+                     'bt_panel.renew_certificate',
+                     'bt_panel.set_https',
+                     'bt_panel.create_backup',
+                     'bt_panel.list_backups',
+                     'bt_panel.restore_backup',
+                     'bt_panel.task_status',
+                     'bt_panel.read_logs'],
  'wordpress': ['wordpress.check_environment',
                'wordpress.is_installed',
                'wordpress.core_download',
@@ -218,32 +223,32 @@ APPROVED_DEVOPS_ACTIONS = {'process': ['process.check_environment', 'process.run
             'uniapp.check_artifact',
             'uniapp.run_tests',
             'uniapp.collect_report'],
- 'wechat_dev': ['wechat_dev.check_environment',
-                'wechat_dev.connect',
-                'wechat_dev.disconnect',
-                'wechat_dev.current_page',
-                'wechat_dev.page_stack',
-                'wechat_dev.navigate',
-                'wechat_dev.observe',
-                'wechat_dev.get_element',
-                'wechat_dev.get_page_data',
-                'wechat_dev.tap',
-                'wechat_dev.input',
-                'wechat_dev.scroll',
-                'wechat_dev.touch',
-                'wechat_dev.call_component_method',
-                'wechat_dev.assert_page',
-                'wechat_dev.assert_element',
-                'wechat_dev.assert_page_data',
-                'wechat_dev.wait_for',
-                'wechat_dev.get_storage',
-                'wechat_dev.set_storage',
-                'wechat_dev.remove_storage',
-                'wechat_dev.clear_storage',
-                'wechat_dev.mock_method',
-                'wechat_dev.restore_mock',
-                'wechat_dev.screenshot',
-                'wechat_dev.read_logs', 'wechat_dev.preview', 'wechat_dev.upload']}
+ 'miniprogram': ['miniprogram.check_environment',
+                'miniprogram.connect',
+                'miniprogram.disconnect',
+                'miniprogram.current_page',
+                'miniprogram.page_stack',
+                'miniprogram.navigate',
+                'miniprogram.observe',
+                'miniprogram.get_element',
+                'miniprogram.get_page_data',
+                'miniprogram.tap',
+                'miniprogram.input',
+                'miniprogram.scroll',
+                'miniprogram.touch',
+                'miniprogram.call_component_method',
+                'miniprogram.assert_page',
+                'miniprogram.assert_element',
+                'miniprogram.assert_page_data',
+                'miniprogram.wait_for',
+                'miniprogram.get_storage',
+                'miniprogram.set_storage',
+                'miniprogram.remove_storage',
+                'miniprogram.clear_storage',
+                'miniprogram.mock_method',
+                'miniprogram.restore_mock',
+                'miniprogram.screenshot',
+                'miniprogram.read_logs', 'miniprogram.preview', 'miniprogram.upload']}
 
 class ApprovedDevopsSetTests(unittest.TestCase):
     def test_all_declared_capabilities_are_registered_and_valid(self):
@@ -263,6 +268,6 @@ class ApprovedDevopsSetTests(unittest.TestCase):
         registry.contributions(sorted(expected))
         for handler in registry.handlers.values():
             self.assertEqual(handler.schema()["version"],1)
-        self.assertEqual(set(registry.providers),{"ssh.connection","baota_dashboard.connection","wordpress.site","uniapp.project","wechat_dev.simulator"})
+        self.assertEqual(set(registry.providers),{"ssh.connection","bt_panel.connection","wordpress.site","uniapp.project","miniprogram.simulator"})
         for plugin in registry.plugins:
             self.assertTrue(plugin.authoring(sorted(expected)).instructions)

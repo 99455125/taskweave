@@ -57,7 +57,7 @@ class PrivacySettingsTests(unittest.TestCase):
             capture_id = saved["group"]["captures"][0]["capture_id"]
             current_plan = app.planning.get(plan["plan_id"])
 
-            from taskweave.desktop.planning import PlanningPage
+            from taskweave.desktop.pages.planning import PlanningPage
             from taskweave.desktop.state import PlanningPageState
 
             controller = MagicMock()

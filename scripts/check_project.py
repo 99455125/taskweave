@@ -1,4 +1,4 @@
-"""Dependency-free structural checks; never imports the legacy application."""
+"""Check project structure, dependency boundaries and CLI metadata."""
 
 import ast
 import os
@@ -112,7 +112,7 @@ def main():
         "src/taskweave/core", "src/taskweave/plugins", "src/taskweave/presentation",
         "src/taskweave/application", "src/taskweave/infrastructure", "src/taskweave/desktop",
         "plugins/playwright", "plugins/ocr", "plugins/tidb", "plugins/utility",
-        "apps", "config", "examples", "tests",
+        "apps", "config", "tests",
         "docs/README.md", "docs/domain.md", "docs/architecture.md", "docs/maintenance.md",
         "docs/development.md", "docs/testing.md", "docs/deployment.md", "docs/limitations.md",
         "docs/contracts/README.md", "docs/contracts/steps.md", "docs/contracts/task-packages.md",
@@ -148,8 +148,7 @@ def main():
         if relative.parts and relative.parts[0] == "application":
             for violation in application_boundary_violations(tree):
                 errors.append(f"Application persistence bypass must use a repository: {path}:{violation}")
-        runtime_path = ROOT / "src/taskweave/infrastructure/runtime.py"
-        if path.parent == runtime_path.parent and path.name in {"runtime.py", "run_coordinator.py", "coordinator_pool.py", "worker_transport.py"}:
+        if relative.parts[0] == "infrastructure" and path.name in {"run_coordinator.py", "coordinator_pool.py", "worker_transport.py"}:
             tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
             for violation in runtime_boundary_violations(tree):
                 errors.append(f"Coordinator persistence SQL must use RunRepository: {path}:{violation}")
@@ -176,7 +175,7 @@ def main():
                 f"{path.relative_to(ROOT)}:{violation}"
             )
     docs = list(ROOT.glob("*.md"))
-    for folder in ("docs", "src", "plugins", "apps", "config", "examples", "scripts", "tests"):
+    for folder in ("docs", "src", "plugins", "apps", "config", "scripts", "tests"):
         docs.extend((ROOT / folder).rglob("*.md"))
     for path in docs:
         for target in re.findall(r"\[[^\]]+\]\(([^)]+)\)", path.read_text(encoding="utf-8")):
@@ -188,7 +187,7 @@ def main():
     env = dict(os.environ, PYTHONPATH=str(ROOT / "src"), PYTHONDONTWRITEBYTECODE="1")
     result = subprocess.run([sys.executable, "-m", "taskweave", "--version"],
                             cwd=ROOT, env=env, capture_output=True, text=True)
-    if result.returncode or result.stdout.strip() != "TaskWeave 0.1.0":
+    if result.returncode or result.stdout.strip() != "TaskWeave 0.0.1":
         errors.append(f"Version smoke check failed: {result.stdout}{result.stderr}")
     if errors:
         print("\n".join(errors), file=sys.stderr)

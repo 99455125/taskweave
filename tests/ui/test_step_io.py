@@ -24,11 +24,11 @@ class StepIOTests(unittest.TestCase):
 
     def test_opening_switching_and_noop_save_preserve_empty_defaults_and_confirmation(self):
         async def scenario(app,client):
-            task=app.repo.create_task('lossless schema')
+            task=app.repositories.tasks.create_task('lossless schema')
             original={'type':'object','properties':{
                 'empty':{'type':'string','default':'','description':'  保留说明  '},
                 'note':{'type':'string','description':''}},'additionalProperties':False}
-            step=app.repo.save_step(task['task_id'], {'name':'lossless','input_schema':original,'output_schema':original,
+            step=app.repositories.steps.save_step(task['task_id'], {'name':'lossless','input_schema':original,'output_schema':original,
                 'step_content':'async def run(ctx, inputs):\n    return ctx.result(data=inputs)\n'})
             await asyncio.to_thread(app.confirm_step_manual,step['step_id'],step['content_hash'])
             with client:
@@ -41,9 +41,8 @@ class StepIOTests(unittest.TestCase):
                     wb.edit_controls[key].edit_mode.set_value('json')
                     wb.edit_controls[key].edit_mode.set_value('form')
                 self.assertFalse(wb._step_editor_is_dirty())
-                self.assertEqual(next(e for e in client.elements.values() if 'tw-save-state' in e.classes).text,'已保存')
                 await wb.step_editor.save()
-                saved=app.repo.step(step['step_id'])
+                saved=app.repositories.steps.step(step['step_id'])
                 self.assertEqual(saved['content_hash'],step['content_hash'])
                 self.assertEqual(saved['validation_state'],'VALIDATED')
         self.run_scenario(scenario)
@@ -74,8 +73,8 @@ class StepIOTests(unittest.TestCase):
 
     def test_default_schema_definitions_are_visible_and_noop_keeps_output_unrestricted(self):
         async def scenario(app, client):
-            task=app.repo.create_task('schema defaults')
-            step=app.repo.save_step(task['task_id'], {'name':'defaults',
+            task=app.repositories.tasks.create_task('schema defaults')
+            step=app.repositories.steps.save_step(task['task_id'], {'name':'defaults',
                 'step_content':'async def run(ctx, inputs):\n    return ctx.result(data=inputs)\n'})
             with client:
                 wb=Workbench(DesktopController(app))
@@ -88,8 +87,8 @@ class StepIOTests(unittest.TestCase):
 
     def test_form_input_output_and_binding_edits_save_and_invalidate_old_confirmation(self):
         async def scenario(app,client):
-            task=app.repo.create_task('schema forms')
-            step=app.repo.save_step(task['task_id'], {'name':'forms',
+            task=app.repositories.tasks.create_task('schema forms')
+            step=app.repositories.steps.save_step(task['task_id'], {'name':'forms',
                 'step_content':'async def run(ctx, inputs):\n    return ctx.result(data=inputs)\n',
                 'input_schema':{'type':'object','properties':{'source':{'type':'integer'}}},
                 'bindings':{'source':{'literal':7}}})
@@ -103,7 +102,7 @@ class StepIOTests(unittest.TestCase):
                 wb.edit_controls['bindings'][0][2].set_value('0')
                 wb.step_editor.sync_draft()
                 await wb.save_editor()
-                saved=app.repo.step(step['step_id'])
+                saved=app.repositories.steps.step(step['step_id'])
                 self.assertEqual(saved['input_schema']['properties']['count']['default'],0)
                 self.assertIn('count',saved['input_schema']['required'])
                 self.assertEqual(saved['bindings'],{'source':{'literal':0}})
@@ -116,9 +115,9 @@ class StepIOTests(unittest.TestCase):
 
     def test_complex_output_schema_is_preserved_and_both_json_editors_save(self):
         async def scenario(app,client):
-            task=app.repo.create_task('schema json')
+            task=app.repositories.tasks.create_task('schema json')
             schema={'type':'array','items':{'type':'object','properties':{'id':{'type':'integer'}},'required':['id']},'minItems':1}
-            step=app.repo.save_step(task['task_id'], {'name':'json', 'output_schema':schema,
+            step=app.repositories.steps.save_step(task['task_id'], {'name':'json', 'output_schema':schema,
                 'step_content':'async def run(ctx, inputs):\n    return ctx.result(data=[])\n'})
             with client:
                 wb=Workbench(DesktopController(app))
@@ -133,16 +132,16 @@ class StepIOTests(unittest.TestCase):
                 output.json_editor.set_value('{"type":"array","items":{"type":"integer"},"minItems":2}')
                 wb.step_editor.sync_draft()
                 await wb.step_editor.save()
-                saved=app.repo.step(step['step_id'])
+                saved=app.repositories.steps.step(step['step_id'])
                 self.assertFalse(saved['input_schema']['additionalProperties'])
                 self.assertEqual(saved['output_schema'],{'type':'array','items':{'type':'integer'},'minItems':2})
         self.run_scenario(scenario)
 
     def test_invalid_output_json_survives_reload_and_never_overwrites_saved_definition(self):
         async def scenario(app,client):
-            task=app.repo.create_task('schema recovery')
+            task=app.repositories.tasks.create_task('schema recovery')
             original={'type':'object','properties':{'id':{'type':'integer'}},'additionalProperties':False}
-            step=app.repo.save_step(task['task_id'], {'name':'recover','output_schema':original,
+            step=app.repositories.steps.save_step(task['task_id'], {'name':'recover','output_schema':original,
                 'step_content':'async def run(ctx, inputs):\n    return ctx.result(data={"id": 1})\n'})
             recovery={}
             with client:
@@ -165,19 +164,19 @@ class StepIOTests(unittest.TestCase):
                     self.assertEqual(output.edit_mode.value,'json')
                     self.assertEqual(output.json_editor.value,'{"type": unfinished 中文')
                     with self.assertRaises(TaskError):await restored.step_editor.save()
-                    self.assertEqual(app.repo.step(step['step_id'])['output_schema'],original)
-                    self.assertEqual(app.repo.step(step['step_id'])['content_hash'],step['content_hash'])
+                    self.assertEqual(app.repositories.steps.step(step['step_id'])['output_schema'],original)
+                    self.assertEqual(app.repositories.steps.step(step['step_id'])['content_hash'],step['content_hash'])
             finally:other.delete()
         self.run_scenario(scenario)
 
     def test_configured_binding_fields_and_names_are_offered_without_manual_entry(self):
         from types import SimpleNamespace
         async def scenario(app, client):
-            task = app.repo.create_task('binding choices', {'type': 'object', 'properties': {
+            task = app.repositories.tasks.create_task('binding choices', {'type': 'object', 'properties': {
                 'count': {'type': 'integer'}, 'nested': {'type': 'object', 'properties': {
                     'a/b~c': {'type': 'boolean'}}}}})
-            env = app.repo.save_environment('binding-env', {'base_url': 'https://example.test', 'limit': 3})
-            step = app.repo.save_step(task['task_id'], {'name': 'bindings',
+            env = app.repositories.environments.save_environment('binding-env', {'base_url': 'https://example.test', 'limit': 3})
+            step = app.repositories.steps.save_step(task['task_id'], {'name': 'bindings',
                 'step_content': 'async def run(ctx, inputs):\n    return ctx.result(data=inputs)\n',
                 'bindings': {'existing': {'ref': {'source': 'environment', 'pointer': '/base_url'}}}})
             with client:
@@ -224,36 +223,36 @@ class StepIOTests(unittest.TestCase):
     def test_previous_schema_fields_can_bind_before_any_successful_run(self):
         from types import SimpleNamespace
         async def scenario(app, client):
-            task = app.repo.create_task('schema binding')
-            producer = app.repo.save_step(task['task_id'], {'name': 'producer',
+            task = app.repositories.tasks.create_task('schema binding')
+            producer = app.repositories.steps.save_step(task['task_id'], {'name': 'producer',
                 'output_schema': {'type': 'object', 'properties': {
-                    'contract_suffix': {'type': 'string'},
+                    'record_suffix': {'type': 'string'},
                     'duplicate_count': {'type': 'integer'},
                     'nested': {'type': 'object', 'properties': {'a/b': {'type': 'boolean'}}}}}})
-            consumer = app.repo.save_step(task['task_id'], {'name': 'consumer',
+            consumer = app.repositories.steps.save_step(task['task_id'], {'name': 'consumer',
                 'bindings': {'count': {'ref': {'source': 'step', 'step_id': producer['step_id'],
                     'output': 'data', 'pointer': '/duplicate_count'}}}})
             with client:
                 wb = Workbench(DesktopController(app))
                 await wb.navigate('editor', task_id=task['task_id'], step_id=consumer['step_id'])
                 row = wb.edit_controls['bindings'][0]
-                self.assertIn('/contract_suffix', row[5].options)
+                self.assertIn('/record_suffix', row[5].options)
                 self.assertIn('/nested/a~1b', row[5].options)
                 self.assertEqual(row[5].field_types['/duplicate_count'], 'integer')
                 row[0].value = ''
-                row[5].value = '/contract_suffix'
-                await row[5]._change_handlers[-1](SimpleNamespace(value='/contract_suffix'))
+                row[5].value = '/record_suffix'
+                await row[5]._change_handlers[-1](SimpleNamespace(value='/record_suffix'))
                 await wb.step_editor.save()
-                saved = app.repo.step(consumer['step_id'])
-                self.assertEqual(saved['bindings']['contract_suffix']['ref']['pointer'], '/contract_suffix')
+                saved = app.repositories.steps.step(consumer['step_id'])
+                self.assertEqual(saved['bindings']['record_suffix']['ref']['pointer'], '/record_suffix')
                 from unittest.mock import AsyncMock
                 wb.controller.previous_result = AsyncMock(return_value={
-                    'contract_suffix': 'C-123', 'duplicate_count': 'old-format', 'observed_only': True})
+                    'record_suffix': 'C-123', 'duplicate_count': 'old-format', 'observed_only': True})
                 row = wb.edit_controls['bindings'][0]
                 await row[3]._change_handlers[-1](None)
                 self.assertIn('/nested/a~1b', row[5].options)
                 self.assertIn('/observed_only', row[5].options)
-                self.assertIn('C-123', row[5].options['/contract_suffix'])
+                self.assertIn('C-123', row[5].options['/record_suffix'])
                 self.assertEqual(row[5].field_types['/duplicate_count'], 'integer')
                 # The output Schema describes data, never other result containers.
                 wb.controller.previous_result = AsyncMock(side_effect=TaskError('OUTPUT_NOT_AVAILABLE'))

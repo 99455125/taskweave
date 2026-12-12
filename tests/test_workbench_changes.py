@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock, patch
 
 from taskweave.application.service import Application
 from taskweave.core.validation import TaskError
-from taskweave.infrastructure.storage import uid
+from taskweave.infrastructure.sqlite_storage import uid
 
 
 class WorkbenchChanges(unittest.TestCase):
@@ -46,7 +46,7 @@ class WorkbenchChanges(unittest.TestCase):
         self.assertIsNone(reordered_ids(['a', 'b'], 1, 1))
 
     def test_planning_actions_save_draft_before_dependent_workflow(self):
-        from taskweave.desktop.planning import PlanningPage
+        from taskweave.desktop.pages.planning import PlanningPage
         from taskweave.desktop.state import PlanningPageState
 
         events = []
@@ -68,15 +68,15 @@ class WorkbenchChanges(unittest.TestCase):
 
     def test_step_contexts_persist_and_can_be_renamed_or_deleted(self):
         with tempfile.TemporaryDirectory() as home, Application(home) as app:
-            task = app.repo.create_task('contexts')['task_id']
-            step = app.repo.save_step(task, {'name': 'collect', 'step_content': 'async def run(ctx, inputs):\n    return ctx.result(data={})'})
+            task = app.repositories.tasks.create_task('contexts')['task_id']
+            step = app.repositories.steps.save_step(task, {'name': 'collect', 'step_content': 'async def run(ctx, inputs):\n    return ctx.result(data={})'})
             app.confirm_step_manual(step['step_id'], step['content_hash'])
             saved = app.dispatch('context.save', {
                 'step_id': step['step_id'], 'provider_id': 'playwright.page',
                 'name': '登录页', 'source_page': 'draft',
                 'item': {'kind': 'text', 'content': 'page'},
             })
-            self.assertEqual(app.repo.step(step['step_id'])['validation_state'], 'DRAFT')
+            self.assertEqual(app.repositories.steps.step(step['step_id'])['validation_state'], 'DRAFT')
 
             self.assertEqual(app.dispatch('context.list', {'step_id': step['step_id']})[0]['name'], '登录页')
             app.dispatch('context.save', {
@@ -88,7 +88,7 @@ class WorkbenchChanges(unittest.TestCase):
             self.assertEqual(app.dispatch('context.list', {'step_id': step['step_id']})[0]['name'], '登录页面')
             app.dispatch('context.delete', {'context_id': saved['context_id']})
             self.assertEqual(app.dispatch('context.list', {'step_id': step['step_id']}), [])
-            self.assertEqual(app.repo.step(step['step_id'])['validation_state'], 'DRAFT')
+            self.assertEqual(app.repositories.steps.step(step['step_id'])['validation_state'], 'DRAFT')
 
     def test_recollection_advanced_json_keeps_only_non_form_parameters(self):
         from taskweave.desktop.contexts import context_advanced_overrides
@@ -122,7 +122,7 @@ class WorkbenchChanges(unittest.TestCase):
             old, new, unrelated = root / 'old', root / 'new', root / 'unrelated'
             marker = root / 'location.json'
             with Application(old) as app:
-                app.repo.create_task('migrated')
+                app.repositories.tasks.create_task('migrated')
                 controller = DesktopController(app)
                 with patch('taskweave.infrastructure.sqlite_storage.workspace_location_file', return_value=marker):
                     result = asyncio.run(controller.migrate_workspace(new))
@@ -168,13 +168,13 @@ class WorkbenchChanges(unittest.TestCase):
     def test_manual_confirmation_execution_and_scoped_restart(self):
         with tempfile.TemporaryDirectory() as home:
             with Application(home) as app:
-                task=app.repo.create_task('restart')['task_id']
+                task=app.repositories.tasks.create_task('restart')['task_id']
                 steps=[]
                 for index in range(3):
-                    step=app.repo.save_step(task,{'name':str(index),'step_content':'async def run(ctx, inputs):\n    return ctx.result(data={"n": '+str(index)+'})'})
+                    step=app.repositories.steps.save_step(task,{'name':str(index),'step_content':'async def run(ctx, inputs):\n    return ctx.result(data={"n": '+str(index)+'})'})
                     step=app.confirm_step_manual(step['step_id'],step['content_hash'])
                     self.assertEqual(step['validation_source'],'MANUAL')
-                    self.assertFalse(app.repo.query('SELECT 1 FROM step_attempts'))
+                    self.assertFalse(app.storage.query('SELECT 1 FROM step_attempts'))
                     steps.append(step)
                 runs=[]
                 for _ in range(2):
@@ -187,41 +187,41 @@ class WorkbenchChanges(unittest.TestCase):
                 result=app.coordinator.wait(runs[0])
                 self.assertEqual(result['status'],'PAUSED')
                 self.assertEqual(len(result['attempts']),1)
-                self.assertEqual(len(app.repo.run_details(runs[1])['attempts']),3)
+                self.assertEqual(len(app.repositories.runs.run_details(runs[1])['attempts']),3)
                 with closing(sqlite3.connect(Path(home)/'tasks'/task/'data.db')) as db:
                     self.assertEqual(db.execute('SELECT COUNT(*) FROM step_outputs WHERE run_id=?',(runs[0],)).fetchone()[0],1)
                     self.assertEqual(db.execute('SELECT COUNT(*) FROM step_outputs WHERE run_id=?',(runs[1],)).fetchone()[0],3)
-                self.assertEqual(len(app.repo.query('SELECT * FROM command_receipts WHERE run_id=?',(runs[0],))),1)
+                self.assertEqual(len(app.storage.query('SELECT * FROM command_receipts WHERE run_id=?',(runs[0],))),1)
                 app.coordinator.restart(runs[0],command,steps[0]['step_id'])
-                self.assertEqual(len(app.repo.run_details(runs[0])['attempts']),1)
+                self.assertEqual(len(app.repositories.runs.run_details(runs[0])['attempts']),1)
                 app.coordinator.start(runs[0],uid(),mode='UNTIL',target_step_id=steps[2]['step_id'])
                 self.assertEqual(len(app.coordinator.wait(runs[0])['attempts']),3)
 
     def test_manual_confirmation_rejects_invalid_action_and_edits_invalidate(self):
         with tempfile.TemporaryDirectory() as home:
             with Application(home) as app:
-                task=app.repo.create_task('manual')['task_id']
-                bad=app.repo.save_step(task,{'name':'bad','step_content':'async def run(ctx, inputs):\n    return ctx.result(data=await ctx.call(action_id="nonexistent", inputs={}))'})
+                task=app.repositories.tasks.create_task('manual')['task_id']
+                bad=app.repositories.steps.save_step(task,{'name':'bad','step_content':'async def run(ctx, inputs):\n    return ctx.result(data=await ctx.call(action_id="nonexistent", inputs={}))'})
                 with self.assertRaises(TaskError):
                     app.confirm_step_manual(bad['step_id'],bad['content_hash'])
-                good=app.repo.save_step(task,{'name':'good','step_content':'async def run(ctx, inputs):\n    return ctx.result(data={})'})
+                good=app.repositories.steps.save_step(task,{'name':'good','step_content':'async def run(ctx, inputs):\n    return ctx.result(data={})'})
                 app.confirm_step_manual(good['step_id'],good['content_hash'])
-                edited=app.repo.save_step(task,{**good,'step_description':'changed'},good['step_id'],good['content_hash'])
+                edited=app.repositories.steps.save_step(task,{**good,'step_description':'changed'},good['step_id'],good['content_hash'])
                 self.assertEqual(edited['validation_state'],'DRAFT')
                 self.assertIsNone(edited['validation_source'])
 
     def test_flow_trial_drafts_and_persisted_dependencies(self):
         with tempfile.TemporaryDirectory() as home:
             with Application(home) as app:
-                task = app.repo.create_task('flow')['task_id']
-                one = app.repo.save_step(task, {'step_content': 'async def run(ctx, inputs):\n    return ctx.result(data={"n": 7})'})
-                two = app.repo.save_step(task, {'input_schema': {'type': 'object', 'properties': {'n': {'type': 'number'}}, 'required': ['n']}, 'bindings': {'n': {'ref': {'source': 'step', 'step_id': one['step_id'], 'pointer': '/n'}}}, 'step_content': 'async def run(ctx, inputs):\n    assert inputs["n"] == 7\n    return ctx.result(data=inputs)'})
-                third = app.repo.save_step(task, {'step_content': 'async def run(ctx, inputs):\n    assert False'})
+                task = app.repositories.tasks.create_task('flow')['task_id']
+                one = app.repositories.steps.save_step(task, {'step_content': 'async def run(ctx, inputs):\n    return ctx.result(data={"n": 7})'})
+                two = app.repositories.steps.save_step(task, {'input_schema': {'type': 'object', 'properties': {'n': {'type': 'number'}}, 'required': ['n']}, 'bindings': {'n': {'ref': {'source': 'step', 'step_id': one['step_id'], 'pointer': '/n'}}}, 'step_content': 'async def run(ctx, inputs):\n    assert inputs["n"] == 7\n    return ctx.result(data=inputs)'})
+                third = app.repositories.steps.save_step(task, {'step_content': 'async def run(ctx, inputs):\n    assert False'})
                 run = app.trial_flow(two['step_id'], {}, uid())
                 done = app.coordinator.wait(run['run_id'])
                 self.assertEqual(done['status'], 'SUCCEEDED', done)
                 self.assertEqual([a['step_id'] for a in done['attempts']], [one['step_id'], two['step_id']])
-                self.assertEqual(app.repo.read_output(run['run_id'], two['step_id'], 'data', app.registry), {'n': 7})
+                self.assertEqual(app.repositories.results.read_output(run['run_id'], two['step_id'], 'data', app.registry), {'n': 7})
                 first_pid = app.coordinator.process.pid
                 again = app.trial_flow(two['step_id'], {}, uid())
                 self.assertEqual(app.coordinator.wait(again['run_id'])['status'], 'SUCCEEDED')
@@ -229,13 +229,13 @@ class WorkbenchChanges(unittest.TestCase):
 
     def test_failed_trial_edit_and_retry_reuses_task_debug_instance(self):
         with tempfile.TemporaryDirectory() as home, Application(home) as app:
-            task = app.repo.create_task('debug reuse')['task_id']
-            step = app.repo.save_step(task, {'step_content': 'async def run(ctx, inputs):\n    assert False, "first"'})
+            task = app.repositories.tasks.create_task('debug reuse')['task_id']
+            step = app.repositories.steps.save_step(task, {'step_content': 'async def run(ctx, inputs):\n    assert False, "first"'})
             first = app.trial_step(step['step_id'], {}, uid(), continue_session=True)
             self.assertEqual(app.coordinator.wait(first['run_id'])['status'], 'FAILED')
             first_pid = app.coordinator.process.pid
             self.assertTrue(app.coordinator.describe_run(first['run_id'])['can_end'])
-            edited = app.repo.save_step(task, {**step, 'step_content': 'async def run(ctx, inputs):\n    return ctx.result(data={"ok": True})'}, step['step_id'], step['content_hash'])
+            edited = app.repositories.steps.save_step(task, {**step, 'step_content': 'async def run(ctx, inputs):\n    return ctx.result(data={"ok": True})'}, step['step_id'], step['content_hash'])
             second = app.trial_step(edited['step_id'], {}, uid(), continue_session=True)
             self.assertEqual(app.coordinator.wait(second['run_id'])['status'], 'SUCCEEDED')
             self.assertEqual(app.coordinator.process.pid, first_pid)
@@ -243,8 +243,8 @@ class WorkbenchChanges(unittest.TestCase):
     def test_restart_clears_live_sessions_keeps_history(self):
         with tempfile.TemporaryDirectory() as home:
             with Application(home) as app:
-                task = app.repo.create_task('sessions')['task_id']
-                step = app.repo.save_step(task, {'step_content': 'async def run(ctx, inputs):\n    return ctx.result(data={})'})
+                task = app.repositories.tasks.create_task('sessions')['task_id']
+                step = app.repositories.steps.save_step(task, {'step_content': 'async def run(ctx, inputs):\n    return ctx.result(data={})'})
                 run = app.trial_step(step['step_id'], {}, uid())
                 app.coordinator.wait(run['run_id'])
                 self.assertEqual(len(app.coordinator.context_sessions(task)), 1)
@@ -252,13 +252,13 @@ class WorkbenchChanges(unittest.TestCase):
             with Application(home) as reopened:
                 self.assertEqual(reopened.coordinator.context_sessions(task), [])
                 self.assertFalse(reopened.coordinator.describe_run(run['run_id'])['can_end'])
-                self.assertEqual(reopened.repo.run_details(run['run_id'])['status'], 'SUCCEEDED')
+                self.assertEqual(reopened.repositories.runs.run_details(run['run_id'])['status'], 'SUCCEEDED')
 
     def test_end_button_tracks_live_session_not_success_status(self):
         with tempfile.TemporaryDirectory() as home:
             with Application(home) as app:
-                task = app.repo.create_task('end')['task_id']
-                step = app.repo.save_step(task, {'step_content': 'async def run(ctx, inputs):\n    return ctx.result()'})
+                task = app.repositories.tasks.create_task('end')['task_id']
+                step = app.repositories.steps.save_step(task, {'step_content': 'async def run(ctx, inputs):\n    return ctx.result()'})
                 app.confirm_step_manual(step['step_id'], step['content_hash'])
                 run = app.create_run(task)
                 self.assertFalse(app.dispatch('run.get', {'run_id': run['run_id']})['can_end'])
@@ -273,14 +273,14 @@ class WorkbenchChanges(unittest.TestCase):
     def test_environment_credentials_use_generic_variable_rows(self):
         with tempfile.TemporaryDirectory() as home:
             with Application(home) as app:
-                env=app.repo.save_environment('test',{'base_url':'https://example.com','password':'env:TEST_PASSWORD','roles':['a','b']})
-                public,refs=app.repo.environment(env['environment_id'])
+                env=app.repositories.environments.save_environment('test',{'base_url':'https://example.com','password':'env:TEST_PASSWORD','roles':['a','b']})
+                public,refs=app.repositories.environments.environment(env['environment_id'])
                 self.assertNotIn('password',public)
                 self.assertEqual(refs['password'],'env:TEST_PASSWORD')
                 self.assertEqual(public['roles'],['a','b'])
 
     def test_playwright_task_parameters_override_environment(self):
-        from taskweave_playwright import BrowserSession
+        from taskweave_playwright.session import BrowserSession
         page=SimpleNamespace(set_default_timeout=lambda value: None)
         context=SimpleNamespace(new_page=AsyncMock(return_value=page))
         browser=SimpleNamespace(new_context=AsyncMock(return_value=context))
@@ -288,7 +288,7 @@ class WorkbenchChanges(unittest.TestCase):
         runtime=SimpleNamespace(chromium=SimpleNamespace(launch=launch),stop=AsyncMock())
         factory=SimpleNamespace(start=AsyncMock(return_value=runtime))
         ctx=SimpleNamespace(environment={'browser':{'headless':False},'playwright_headless':False},task_parameters={'playwright_headless':True})
-        with patch('taskweave_playwright.async_playwright',return_value=factory):
+        with patch('taskweave_playwright.session.async_playwright',return_value=factory):
             asyncio.run(BrowserSession().open(ctx,'operator'))
         self.assertTrue(launch.call_args.kwargs['headless'])
         self.assertEqual(browser.new_context.call_args.kwargs['locale'], 'zh-CN')

@@ -13,18 +13,6 @@ def raw_values(value_form):
                              {name: kind for name, (kind, _) in value_form.controls.items()})
 
 
-def input_validation(form, scope, required_schema, editable_schema=None):
-    """Compatibility adapter for legacy form callers; live dialogs use their draft."""
-    from taskweave.presentation.debug import TrialInputDraft
-    draft = TrialInputDraft()
-    for target, value_form, schema in ((draft.task, form.task_form, required_schema if scope == 'task' else {}),
-                                      (draft.step, form.step_form, editable_schema or (required_schema if scope == 'step' else {}))):
-        target.configure(schema, {})
-        for name, (_, control) in value_form.controls.items():
-            target.change(name, control.value)
-    return InputSubmission({}, None, {'scope': scope, 'schema': required_schema, 'step_id': None}, draft, editable_schema).issues()
-
-
 class RunInputDialog:
     def __init__(self, controller, state, button, trial_variables, content, *, identity,
                  apply_inputs, invalidate_signatures):
@@ -54,17 +42,20 @@ class RunInputDialog:
         return True
 
     async def show(self, run):
-        """Offer a manual entry; viewing/polling a paused run never opens a modal."""
+        """Show the input action using the pending request's identity."""
         if self.state.dialog_token and self.state.dialog_token[-1] != self.identity((run or {}).get('run_id')):
             self.dismiss()
         if not run or run['status'] != 'PAUSED':
             self.dismiss()
             return
         identity = self.identity(run['run_id'])
-        request = await self.controller.run_request(run['run_id'])
-        if self.identity(run['run_id']) != identity:
-            return
-        waiting = request.get('waiting_input')
+        if 'waiting_input_header' in run:
+            waiting = run['waiting_input_header']
+        else:
+            request = await self.controller.run_request(run['run_id'])
+            if self.identity(run['run_id']) != identity:
+                return
+            waiting = request.get('waiting_input')
         if not waiting:
             self.dismiss()
             return
@@ -110,15 +101,27 @@ class RunInputDialog:
                 ui.label(round_label(waiting['execution_path'])).classes('text-sm text-gray-500')
             definition = json.loads(run['definition_json'])['steps']
             current = next(step for step in definition if step['step_id'] == waiting['step_id'])
+            if 'input_schema' not in current:
+                snapshot = await self.controller.call('run.get', run_id=run['run_id'], projection='snapshot')
+                if self.identity(run['run_id']) != identity:
+                    dialog.delete()
+                    return
+                run = {**run, 'definition_json': snapshot['definition_json']}
+                current = next(step for step in json.loads(run['definition_json'])['steps']
+                               if step['step_id'] == waiting['step_id'])
             environment = type('FixedEnvironment', (), {'value': run['environment_id'], 'on_value_change': lambda *args: None})()
             form = await self.trial_variables(current, environment, run=run, focus=None if waiting['scope'] == 'task' else 'step', readonly_other=waiting['scope'] != 'task')
             if self.identity(run['run_id']) != identity:
                 dialog.delete()
                 return
+            scope = form.input_draft.task if waiting['scope'] == 'task' else form.input_draft.step
+            saved_edits = dict(scope.edits)
             if waiting['scope'] == 'task':
                 form.apply_task_values(waiting['values'])
             else:
                 form.apply_step_values(waiting['values'])
+            # Effective waiting values include defaults and bindings, not new edits.
+            scope.replace_edits(saved_edits)
             draft = self.state.drafts.get(key, {})
             form.apply_task_values(draft.get('task', {}))
             form.apply_step_values(draft.get('step', {}))

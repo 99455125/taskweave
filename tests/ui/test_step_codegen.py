@@ -13,8 +13,8 @@ class StepCodegenTests(unittest.TestCase):
         from nicegui.client import Client
         from nicegui.page import page
         with tempfile.TemporaryDirectory() as home, Application(home,registry_factory='tests.test_local_codegen:build_registry') as app:
-            task=app.repo.create_task('Codegen panel')
-            step=app.repo.save_step(task['task_id'],{'name':'Search','capabilities':list(app.registry.actions),
+            task=app.repositories.tasks.create_task('Codegen panel')
+            step=app.repositories.steps.save_step(task['task_id'],{'name':'Search','capabilities':list(app.registry.actions),
                 'step_content':'async def run(ctx, inputs):\n    return ctx.result(data=inputs)\n',
                 'input_schema':{'type':'object','properties':{'order_no':{'type':'string'}}}})
             app.contexts.save(step['step_id'],'playwright.page','Search recording','draft',recorded_capture()['items'])
@@ -38,7 +38,7 @@ class StepCodegenTests(unittest.TestCase):
                     self.assertEqual(actual[-1].content.rstrip(),panel.flow.result['source'].rstrip())
                     await panel.apply('replace',confirmed=True)
                     self.assertIn("inputs['order_no']",wb.edit_controls['code'].value)
-                    self.assertEqual(app.repo.step(step['step_id'])['step_content'],step['step_content'])
+                    self.assertEqual(app.repositories.steps.step(step['step_id'])['step_content'],step['step_content'])
                     self.assertFalse(any(getattr(e,'text',None)=='开始录制' for e in client.elements.values() if 'tw-local-codegen' in e.classes))
             try:asyncio.run(run())
             finally:client.delete()
@@ -47,9 +47,9 @@ class StepCodegenTests(unittest.TestCase):
         from nicegui.client import Client
         from nicegui.page import page
         with tempfile.TemporaryDirectory() as home, Application(home,registry_factory='tests.test_local_codegen:build_registry') as app:
-            task=app.repo.create_task('Incomplete recording')
+            task=app.repositories.tasks.create_task('Incomplete recording')
             original='async def run(ctx, inputs):\n    return ctx.result(data={"keep": True})\n'
-            step=app.repo.save_step(task['task_id'],{'name':'Keep source','capabilities':list(app.registry.actions),'step_content':original})
+            step=app.repositories.steps.save_step(task['task_id'],{'name':'Keep source','capabilities':list(app.registry.actions),'step_content':original})
             capture=recorded_capture(complete=False,issues=['DOCUMENT_UNSEALED'])
             app.contexts.save(step['step_id'],'playwright.page','Incomplete','draft',capture['items'])
             client=Client(page('/incomplete-codegen'))
@@ -70,9 +70,9 @@ class StepCodegenTests(unittest.TestCase):
         from nicegui.client import Client
         from nicegui.page import page
         with tempfile.TemporaryDirectory() as home, Application(home,registry_factory='tests.test_local_codegen:build_registry') as app:
-            task=app.repo.create_task('Preview invalidation')
+            task=app.repositories.tasks.create_task('Preview invalidation')
             original='async def run(ctx, inputs):\n    return ctx.result(data={"keep": True})\n'
-            step=app.repo.save_step(task['task_id'],{'name':'Keep draft','capabilities':list(app.registry.actions),'step_content':original})
+            step=app.repositories.steps.save_step(task['task_id'],{'name':'Keep draft','capabilities':list(app.registry.actions),'step_content':original})
             app.contexts.save(step['step_id'],'playwright.page','Recording','draft',recorded_capture()['items'])
             client=Client(page('/changed-preview'))
             async def run():
@@ -100,9 +100,9 @@ class StepCodegenTests(unittest.TestCase):
         from nicegui.page import page
         from unittest.mock import patch
         with tempfile.TemporaryDirectory() as home, Application(home,registry_factory='tests.test_local_codegen:build_registry') as app:
-            task=app.repo.create_task('Refresh contexts')
+            task=app.repositories.tasks.create_task('Refresh contexts')
             original='async def run(ctx, inputs):\n    return ctx.result(data={"draft": True})\n'
-            step=app.repo.save_step(task['task_id'],{'name':'Keep editor','capabilities':list(app.registry.actions),'step_content':original})
+            step=app.repositories.steps.save_step(task['task_id'],{'name':'Keep editor','capabilities':list(app.registry.actions),'step_content':original})
             client=Client(page('/refresh-codegen-contexts'))
             async def run():
                 with client:

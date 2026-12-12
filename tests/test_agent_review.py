@@ -179,11 +179,10 @@ class AgentReviewTests(CoreFixture):
         for step in (first, second):
             self.app.steps.confirm_manual(step["step_id"], step["content_hash"])
         block = lambda node, step: {"id": node, "kind": "sequence", "children": [{"id": step["step_id"], "kind": "action", "step_id": step["step_id"]}]}
-        flow = {"version": 2, "root": {"id": "root", "kind": "sequence", "children": [{"id": "choose", "kind": "if",
-                "condition": {"op": "eq", "left": {"literal": 1}, "right": {"literal": 2}},
-                "then": block("yes", first), "else": block("no", second)}]}}
+        flow = {"version": 2, "root": {"id": "root", "kind": "sequence", "children": [{"id": "choose", "kind": "if", "name": "条件分支",
+                "cases": [{"id": "then", "name": "分支 1", "condition": {"op": "eq", "left": {"literal": 1}, "right": {"literal": 2}},
+                "body": block("yes", first)}], "default": {"id": "else", "name": "否则", "body": block("no", second)}}]}}
         self.app.tasks.save_flow(task, flow, self.app.tasks.definition_hash(task))
-        self.app.tasks.confirm_flow(task, self.app.tasks.definition_hash(task))
         spec = reviews.prepare("task", task, self.app.tasks.definition_hash(task), "分支适用性", [{
             "id": "first", "label": "仅在此分支执行时核对", "source": {"step_id": first["step_id"], "pointer": "/value"},
             "op": "eq", "expected": 7}])
@@ -198,12 +197,11 @@ class AgentReviewTests(CoreFixture):
         reviews = self.reviews()
         task = self.task()
         step = self.step(task, bindings={"value": {"ref": {"source": "loop", "node_id": "each", "field": "item", "pointer": ""}}})
-        flow = {"version": 2, "root": {"id": "root", "kind": "sequence", "children": [{"id": "each", "kind": "foreach",
+        flow = {"version": 2, "root": {"id": "root", "kind": "sequence", "children": [{"id": "each", "kind": "foreach", "name": "列表遍历",
                 "items": {"literal": [2, 3]}, "body": {"id": "body", "kind": "sequence", "children": [
                     {"id": step["step_id"], "kind": "action", "step_id": step["step_id"]}]}}]}}
         self.app.tasks.save_flow(task, flow, self.app.tasks.definition_hash(task))
         self.app.steps.confirm_manual(step["step_id"], step["content_hash"])
-        self.app.tasks.confirm_flow(task, self.app.tasks.definition_hash(task))
         spec = reviews.prepare("task", task, self.app.tasks.definition_hash(task), "每轮核对", [{
             "id": "each", "label": "每轮值至少为2", "source": {"step_id": step["step_id"], "item_pointer": "/value", "loop_node_id": "each"},
             "op": "all", "check": {"op": "gte", "expected": 2}}])

@@ -13,6 +13,162 @@ from taskweave.desktop.workbench import MAIN_NAV_ITEMS, Workbench
 
 
 class NavigationTests(unittest.TestCase):
+    def test_new_execution_submits_step_before_navigation_and_drops_cancelled_request(self):
+        from nicegui.client import Client
+        from nicegui.page import page
+        from taskweave.application.service import Application
+        from taskweave.desktop.controller import DesktopController
+
+        with tempfile.TemporaryDirectory() as home, Application(home) as app:
+            task_id = app.tasks.create('Launch from editor')['task_id']
+            step = app.steps.save(task_id, {'name': 'original',
+                'step_content': 'async def run(ctx, inputs):\n    return ctx.result(data=inputs)'})
+            app.confirm_step_manual(step['step_id'], step['content_hash'])
+            client = Client(page('/launch-from-editor'))
+            async def scenario():
+                with client:
+                    bench = Workbench(DesktopController(app))
+                    await bench.navigate('editor', task_id=task_id, step_id=step['step_id'])
+                    async def refuse_navigation(_page):
+                        self.assertEqual(app.repositories.steps.step(step['step_id'])['name'], 'edited')
+                        self.assertEqual(app.repositories.steps.step(step['step_id'])['validation_state'], 'DRAFT')
+                        return False
+                    bench.navigate = AsyncMock(side_effect=refuse_navigation)
+                    bench.edit_controls['name'].value = 'edited'
+                    await bench.open_task_execution(task_id)
+                    self.assertEqual(bench.run_page.creation.consume_pending(), (False, None))
+                    bench.save_editor = AsyncMock(side_effect=TaskError('EDIT_CONFLICT'))
+                    bench.navigate.reset_mock()
+                    with self.assertRaises(TaskError):
+                        await bench.open_task_execution(task_id)
+                    bench.navigate.assert_not_awaited()
+                    self.assertEqual(bench.run_page.creation.consume_pending(), (False, None))
+            try:
+                asyncio.run(scenario())
+            finally:
+                client.delete()
+
+    def test_result_dialog_guard_tracks_source_selection_and_attempt_requests(self):
+        from nicegui import ui
+        from nicegui.client import Client
+        from nicegui.page import page
+
+        client = Client(page('/result-source-guard'))
+        async def scenario():
+            with client:
+                bench = Workbench(MagicMock())
+                bench.page, bench.page_generation = 'executions', 3
+                bench.task_id, bench.step_id, bench.run_id = 'task', 'editor-step', 'run'
+                bench.execution_state.selected_step_run_id = 'run'
+                bench.execution_state.selected_step_id = 'step'
+                guards = []
+                async def capture(run, step, attempt, **kwargs):
+                    guard = kwargs.get('is_current')
+                    self.assertTrue(callable(guard), 'Workbench must forward a source identity predicate')
+                    self.assertTrue(guard())
+                    guards.append(guard)
+                bench.result_viewer.step_result_dialog = capture
+                run, step = {'run_id': 'run'}, {'step_id': 'step', 'name': 'Step'}
+                async def open_result(attempt='attempt-1'):
+                    await bench.step_result_dialog(run, step, attempt)
+                    return guards[-1]
+                for owner, field, replacement in (
+                    (bench, 'page_generation', 4), (bench, 'page', 'home'),
+                    (bench, 'task_id', 'other-task'), (bench, 'run_id', 'other-run'),
+                    (bench, 'step_id', 'other-editor-step'),
+                    (bench.step_state, 'generation', 10),
+                    (bench.execution_state, 'selected_step_run_id', 'other-run'),
+                    (bench.execution_state, 'selected_step_id', 'other-step'),
+                    (bench.tasks_page, 'workspace_tab', 'debug_history'),
+                    (bench.tasks_page, 'workspace_switch_generation', 10),
+                ):
+                    previous = getattr(owner, field)
+                    guard = await open_result()
+                    setattr(owner, field, replacement)
+                    self.assertFalse(guard(), field)
+                    setattr(owner, field, previous)
+                first = await open_result('attempt-1')
+                latest = await open_result('attempt-2')
+                self.assertFalse(first())
+                self.assertTrue(latest())
+                bench.trials[bench.step_id] = 'trial-1'
+                guard = await open_result()
+                bench.trials[bench.step_id] = 'trial-2'
+                self.assertFalse(guard())
+                guard = await open_result()
+                bench.step_editor.active_section = ('task', 'editor-step', 'code')
+                self.assertFalse(guard())
+        try:
+            asyncio.run(scenario())
+        finally:
+            client.delete()
+
+    def test_result_dialog_guard_expires_when_source_dialog_closes_or_element_is_deleted(self):
+        from nicegui import ui
+        from nicegui.client import Client
+        from nicegui.page import page
+
+        client = Client(page('/result-source-close'))
+        async def scenario():
+            with client:
+                bench = Workbench(MagicMock())
+                bench.result_viewer.step_result_dialog = AsyncMock()
+                with ui.dialog() as dialog:
+                    source = ui.column()
+                dialog.open()
+                with source:
+                    await bench.step_result_dialog({'run_id': 'run'}, {'step_id': 'step'}, 'attempt')
+                guard = bench.result_viewer.step_result_dialog.call_args.kwargs.get('is_current')
+                self.assertTrue(callable(guard), 'source dialog must participate in the guard')
+                self.assertTrue(guard())
+                dialog.close()
+                self.assertFalse(guard())
+                dialog.open()
+                with source:
+                    await bench.step_result_dialog({'run_id': 'run'}, {'step_id': 'step'}, 'attempt')
+                guard = bench.result_viewer.step_result_dialog.call_args.kwargs['is_current']
+                self.assertTrue(guard())
+                source.delete()
+                self.assertFalse(guard())
+        try:
+            asyncio.run(scenario())
+        finally:
+            client.delete()
+
+    def test_execution_filter_refresh_does_not_remount_toolbar_or_timer(self):
+        from nicegui import ui
+        from nicegui.client import Client
+        from nicegui.page import page
+        from taskweave.application.service import Application
+        from taskweave.desktop.controller import DesktopController
+
+        with tempfile.TemporaryDirectory() as home, Application(home) as app:
+            client = Client(page('/execution-filter-wiring'))
+            async def scenario():
+                with client:
+                    bench = Workbench(DesktopController(app))
+                    await bench.navigate('executions')
+                    toolbar = next(e for e in client.elements.values() if 'tw-executions-toolbar' in e._classes)
+                    self.assertFalse(any(isinstance(e, ui.timer) for e in client.elements.values()))
+                    search = next(e for e in client.elements.values() if isinstance(e, ui.input)
+                                  and e.label == '搜索任务、组合或运行')
+                    try:
+                        for query in ('任务', ''):
+                            for handler in search._change_handlers:
+                                result = handler(SimpleNamespace(value=query))
+                                if hasattr(result, '__await__'):
+                                    await result
+                        self.assertFalse(toolbar.is_deleted)
+                        self.assertEqual([e for e in client.elements.values()
+                                          if 'tw-executions-toolbar' in e._classes], [toolbar])
+                        self.assertFalse(any(isinstance(e, ui.timer) for e in client.elements.values()))
+                    finally:
+                        bench._dispose_page(bench.page)
+            try:
+                asyncio.run(scenario())
+            finally:
+                client.delete()
+
     def test_cross_task_navigation_resets_workspace_after_leave_guard_before_paint(self):
         async def scenario():
             workbench = object.__new__(Workbench)
@@ -50,8 +206,8 @@ class NavigationTests(unittest.TestCase):
         from taskweave.desktop.controller import DesktopController
 
         with tempfile.TemporaryDirectory() as home, Application(home) as app:
-            task = app.repo.create_task("leave during autosave")
-            step = app.repo.save_step(task['task_id'], {
+            task = app.repositories.tasks.create_task("leave during autosave")
+            step = app.repositories.steps.save_step(task['task_id'], {
                 'name': 'original',
                 'step_content': 'async def run(ctx, inputs):\n    return ctx.result(data=inputs)\n',
             })
@@ -80,7 +236,7 @@ class NavigationTests(unittest.TestCase):
                         release.set()
                         await asyncio.gather(autosaving, leaving)
                     self.assertEqual(workbench.page, 'home')
-                    self.assertEqual(app.repo.step(step['step_id'])['name'], 'saved before leave')
+                    self.assertEqual(app.repositories.steps.step(step['step_id'])['name'], 'saved before leave')
                     self.assertFalse(workbench.step_state.autosave_paused)
             try:
                 asyncio.run(scenario())
@@ -101,8 +257,8 @@ class NavigationTests(unittest.TestCase):
                 return result().__await__()
 
         with tempfile.TemporaryDirectory() as home, Application(home) as app:
-            task = app.repo.create_task("autosave then discard")
-            step = app.repo.save_step(task['task_id'], {
+            task = app.repositories.tasks.create_task("autosave then discard")
+            step = app.repositories.steps.save_step(task['task_id'], {
                 'name': 'original', 'step_description': 'stored description',
                 'step_content': 'async def run(ctx, inputs):\n    return ctx.result(data=inputs)\n',
             })
@@ -115,13 +271,13 @@ class NavigationTests(unittest.TestCase):
                     workbench.controller.save_draft = AsyncMock(wraps=original_save)
                     workbench.edit_controls['name'].value = 'autosaved-name'
                     await workbench.save_editor()
-                    self.assertEqual(app.repo.step(step['step_id'])['name'], 'autosaved-name')
+                    self.assertEqual(app.repositories.steps.step(step['step_id'])['name'], 'autosaved-name')
                     workbench.edit_controls['step_description'].value = 'unsaved description'
                     workbench.paint = AsyncMock()
                     with patch('taskweave.desktop.workbench.ui') as fake_ui:
                         fake_ui.dialog.return_value = ChoiceDialog()
                         self.assertTrue(await workbench.navigate('home'))
-                    saved = app.repo.step(step['step_id'])
+                    saved = app.repositories.steps.step(step['step_id'])
                     self.assertEqual(saved['name'], 'autosaved-name')
                     self.assertEqual(saved['step_description'], 'stored description')
                     workbench.controller.save_draft.assert_awaited_once()
@@ -388,7 +544,7 @@ class NavigationTests(unittest.TestCase):
                 select.classes.return_value = select
             ui = MagicMock()
             ui.select.side_effect = selects
-            page = ExecutionsPage(controller, ExecutionPageState(), MagicMock(), AsyncMock())
+            page = ExecutionsPage(controller, ExecutionPageState(), MagicMock(), AsyncMock(), refresh_runs=AsyncMock())
             with patch("taskweave.desktop.pages.executions.ui", ui):
                 await page.render()
             self.assertEqual(ui.select.call_args_list[0].kwargs["multiple"], True)

@@ -163,7 +163,7 @@ class WordPressIntegrationTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_actual_worker_partial_restore_is_durable(self):
         from taskweave.application.service import Application
-        from taskweave.infrastructure.storage import uid
+        from taskweave.infrastructure.sqlite_storage import uid
         from taskweave.plugins.registry import Registry
         from taskweave_wordpress import WordPressPlugin
         from tempfile import TemporaryDirectory
@@ -186,18 +186,18 @@ class WordPressIntegrationTests(unittest.IsolatedAsyncioTestCase):
         await site.write(first,b'after-first');await site.write(second,b'after-second',0o444)
         def worker():
             with TemporaryDirectory(prefix='taskweave-wp-real-worker-') as home,Application(home,registry_factory='tests.fixtures.wordpress_site:worker_registry') as app:
-                environment=app.repo.save_environment('owned real WordPress fixture',self.spec['environment'],dict(self.fixture.ctx.secret_refs))['environment_id']
-                task=app.repo.create_task('real partial WordPress restoration')['task_id']
+                environment=app.repositories.environments.save_environment('owned real WordPress fixture',self.spec['environment'],dict(self.fixture.ctx.secret_refs))['environment_id']
+                task=app.repositories.tasks.create_task('real partial WordPress restoration')['task_id']
                 inputs={'path':package,'checksum':hashlib.sha256(raw).hexdigest(),'tables':tables,'max_bytes':67108864,'timeout_seconds':180,'max_output_bytes':1048576}
                 content='async def run(ctx, inputs):\n    await ctx.call("wordpress.restore", '+repr(inputs)+')\n    return ctx.result(data={"unexpected_success": True})'
-                step=app.repo.save_step(task,{'name':'owned partial restore','capabilities':['wordpress.restore'],'step_content':content})
+                step=app.repositories.steps.save_step(task,{'name':'owned partial restore','capabilities':['wordpress.restore'],'step_content':content})
                 app.confirm_step_manual(step['step_id'],step['content_hash'],environment_id=environment)
                 created=app.create_run(task,environment_id=environment);app.coordinator.start(created['run_id'],uid())
                 finished=app.coordinator.wait(created['run_id'],60)
                 self.assertEqual(finished['status'],'FAILED',finished)
                 attempt=finished['attempts'][0];self.assertEqual(attempt['effect_state'],'UNKNOWN')
-                refs=app.repo.repositories.results.refs_for_attempt(attempt['attempt_id']);self.assertEqual(len(refs),1)
-                payload=app.repo.read_result(refs[0]['result_id'],Registry([WordPressPlugin()]))['data']
+                refs=app.repositories.results.refs_for_attempt(attempt['attempt_id']);self.assertEqual(len(refs),1)
+                payload=app.repositories.results.read_result(refs[0]['result_id'],Registry([WordPressPlugin()]))['data']
                 receipt=next(item for item in payload['requests'] if item['stage']=='files_overlay')
                 self.assertEqual(receipt['completion'],'partial');self.assertEqual(receipt['completed_files'],expected_completed)
                 self.assertIn('pending_file_sha256',receipt)

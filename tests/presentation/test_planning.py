@@ -60,11 +60,11 @@ class PlanningInteractionTests(unittest.IsolatedAsyncioTestCase):
         collection = PlanningCollection(interaction.application, editor.plan, draft)
         recording = RecordingDraft(draft, collection.record)
         with self.assertRaisesRegex(OSError, 'disk full'):
-            await collection.save(recording, 'demo.page', 'context', 'notes')
+            await collection.save(recording, 'fixture.page', 'context', 'notes')
         self.assertEqual(len(draft.entries), 1)
         self.assertFalse(recording.committed)
         self.assertEqual(editor.plan['revision'], 3)
-        result = await collection.save(recording, 'demo.page', 'context', 'notes')
+        result = await collection.save(recording, 'fixture.page', 'context', 'notes')
         self.assertEqual(result['group']['context_id'], 'ctx')
         self.assertEqual(editor.plan['revision'], 4)
         self.assertEqual(calls[1][1]['captures'][0]['capture']['items'][0]['content'], 'evidence')

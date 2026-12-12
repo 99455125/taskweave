@@ -33,7 +33,7 @@ def render_log_text(controller, button, text):
 
 
 class LiveRunLogs:
-    def __init__(self, controller, run_id, current, *, allowed=lambda: True, names=None, own_timer=None):
+    def __init__(self, controller, run_id, current, *, allowed=lambda: True, names=None):
         self.controller, self.run_id = controller, run_id
         self.current, self.allowed, self.names = current, allowed, names or {}
         self.interaction = LogStreamState()
@@ -43,9 +43,7 @@ class LiveRunLogs:
             self.output = ui.textarea('实时日志').props('readonly rows=10').classes('w-full font-mono')
             self.status = ui.label().classes('text-xs text-gray-500')
         self.area.set_visibility(False)
-        self.timer = ui.timer(1, self.poll, active=False)
-        if own_timer:
-            own_timer(self.timer)
+        self._read_again = False
 
     @property
     def cursor(self): return self.interaction.cursor
@@ -66,55 +64,48 @@ class LiveRunLogs:
         self.area.set_visibility(self.enabled)
         self.button.text = '收起实时日志' if self.enabled else '实时日志'
         if self.enabled:
-            self.timer.activate()
-            await self.poll()
-        else:
-            self.timer.deactivate()
+            await self.on_change()
 
-    async def poll(self):
-        if not self.valid():
-            self.timer.deactivate()
+    def _can_read(self):
+        return self.valid() and self.enabled and self.allowed() and self.interaction.error_code is None
+
+    def _format(self, events):
+        chunks = []
+        for event in events:
+            clean = {key: value for key, value in event.items() if key != 'sequence'}
+            text = json.dumps(readable_metadata(clean, self.names), ensure_ascii=False, indent=2, default=str)
+            truncated = len(text) > 12000 or event.get('payload_truncated')
+            chunks.append(text[:12000] + ('\n[单条摘要已截短，请查看完整日志]' if truncated else ''))
+        return '\n'.join(chunks)
+
+    async def on_change(self):
+        if not self._can_read():
             return
-        if not self.enabled or not self.allowed() or self.loading:
+        self._read_again = True
+        if self.loading:
             return
-        self.interaction.polling.observe(self.run_id, visible=True)
-        token = self.interaction.polling.begin(self.run_id, now=0)
-        if token is None:
-            return
-        try:
-            result = await self.controller.call('run.events.page', run_id=self.run_id, after=self.cursor, limit=100)
-            def format_events():
-                chunks = []
-                for event in result['events']:
-                    clean = {key: value for key, value in event.items() if key != 'sequence'}
-                    text = json.dumps(readable_metadata(clean, self.names), ensure_ascii=False, indent=2, default=str)
-                    chunks.append(text[:12000] + ('\n[单条摘要已截短，请查看完整日志]' if len(text) > 12000 or event.get('payload_truncated') else ''))
-                return '\n'.join(chunks)
-            addition = await asyncio.to_thread(format_events)
-            self.interaction.polling.observe(self.run_id if self.valid() else None,
-                                              visible=self.valid() and self.allowed() and self.enabled)
-            if not self.interaction.polling.accepts(token):
-                return
-            self.interaction.apply_page(result, addition)
-            if self.output.value != self.text:
-                self.output.value = self.text
-            status = '正在读取后续日志…' if result['has_more'] else '已更新至最新日志'
-            if not self.interaction.following:
-                self.timer.deactivate()
-                # The panel remains open even when following has stopped.
-                # Keep the toggle tied to visibility so one click can close it.
-                status += ' · 运行已停止；重新打开可更新'
-            if self.status.text != status:
-                self.status.text = status
-        except Exception as exc:
-            if self.valid():
-                self.interaction.fail(getattr(exc, "code", type(exc).__name__))
-                self.timer.deactivate()
-                self.status.text = f"日志读取失败：{getattr(exc, 'code', type(exc).__name__)}；关闭后重新打开可重试"
-        finally:
-            self.interaction.polling.complete(token)
+        while self._read_again and self._can_read():
+            self._read_again = False
+            polling = self.interaction.polling
+            polling.observe(self.run_id, visible=True)
+            token = polling.begin(self.run_id, now=0)
+            try:
+                page = await self.controller.call('run.events.page', run_id=self.run_id, after=self.cursor, limit=100)
+                addition = await asyncio.to_thread(self._format, page['events'])
+                if not self._can_read() or not polling.accepts(token):
+                    continue
+                self.interaction.apply_page(page, addition)
+                if self.output.value != self.text:
+                    self.output.value = self.text
+                self.status.text = '正在读取后续日志…' if page['has_more'] else '已更新至最新日志'
+                self._read_again |= page['has_more']
+            except Exception as exc:
+                if self._can_read() and polling.accepts(token):
+                    code = getattr(exc, 'code', type(exc).__name__)
+                    self.interaction.fail(code)
+                    self.status.text = f'日志读取失败：{code}；关闭后重新打开可重试'
+            finally:
+                polling.complete(token)
 
     def dispose(self):
         self.interaction.dispose()
-        if not self.timer.is_deleted:
-            self.timer.delete()

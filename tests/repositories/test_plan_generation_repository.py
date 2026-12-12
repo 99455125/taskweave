@@ -4,13 +4,13 @@ from pathlib import Path
 import sqlite3
 
 from taskweave.infrastructure.repositories import build_sqlite_repositories
-from taskweave.infrastructure.storage import Store
+from taskweave.infrastructure.sqlite_storage import SQLiteStorage
 
 
 class PlanGenerationRepositoryTests(unittest.TestCase):
     def test_generation_state_transitions_return_frozen_candidate(self):
         with tempfile.TemporaryDirectory() as directory:
-            repos = build_sqlite_repositories(Store(Path(directory)))
+            repos = build_sqlite_repositories(SQLiteStorage(Path(directory)))
             plan = repos.plans.create("plan")
             generation = repos.plan_generations.create_generation(plan["plan_id"], plan["revision"], "api", "request.json")
             ready = repos.plan_generations.finish_generation(generation["generation_id"], "READY", candidate={"steps": []})
@@ -20,7 +20,7 @@ class PlanGenerationRepositoryTests(unittest.TestCase):
 
     def test_mark_imported_rolls_back_receipt_when_status_update_fails(self):
         with tempfile.TemporaryDirectory() as directory:
-            store = Store(Path(directory))
+            store = SQLiteStorage(Path(directory))
             repos = build_sqlite_repositories(store)
             plan = repos.plans.create("plan")
             generation = repos.plan_generations.create_generation(plan["plan_id"], plan["revision"], "api", "request.json")

@@ -32,12 +32,12 @@ class AgentWorkflowTests(CoreFixture):
     def test_frozen_materials_have_selected_runtime_contract_and_reject_stale_use(self):
         api = self.agent()
         task = self.task()
-        step = self.step(task, capabilities=["demo.echo"])
-        material = api.author("materials", {"step_id": step["step_id"], "capability_ids": ["demo.echo"]})
+        step = self.step(task, capabilities=["fixture.echo"])
+        material = api.author("materials", {"step_id": step["step_id"], "capability_ids": ["fixture.echo"]})
         self.assertIn("bundle_id", material)
         self.assertEqual(material["runtime"]["entrypoint"], "async def run(ctx, inputs)")
         self.assertEqual("taskweave-task-3", material["task_package_schema"]["properties"]["format"]["const"])
-        self.assertEqual(material["capabilities"][0]["id"], "demo.echo")
+        self.assertEqual(material["capabilities"][0]["id"], "fixture.echo")
         saved = api.author("step.save", {"task_id": task, "step_id": step["step_id"],
                     "expected_hash": step["content_hash"], "document": {
                         "name": "Changed", "step_content": SOURCE}}, "edit", bundle_id=material["bundle_id"])
@@ -56,7 +56,7 @@ class AgentWorkflowTests(CoreFixture):
                        "document": {"name": "Wrong", "step_content": SOURCE}}, "edit")
         self.assertEqual(caught.exception.code, "AGENT_BASELINE_REQUIRED")
         with self.assertRaises(TaskError):
-            api.execute("plugin.configure", {"plugin_id": "demo", "enabled": False}, "denied")
+            api.execute("plugin.configure", {"plugin_id": "fixture", "enabled": False}, "denied")
         self.assertEqual(self.app.steps.get(step["step_id"])["name"], "Step")
 
     def test_task_run_checks_version_before_start_and_exposes_request_state(self):
@@ -92,12 +92,11 @@ class AgentWorkflowTests(CoreFixture):
         api.execute("instance.end", {"instance_type": "run", "owner_id": trial["run_id"]}, "end-branches")
         body = lambda name, step: {"id": name, "kind": "sequence", "children": [{"id": step["step_id"], "kind": "action", "step_id": step["step_id"]}]}
         flow = {"version": 2, "root": {"id": "root", "kind": "sequence", "children": [{
-            "id": "choice", "kind": "if", "cases": [{"id": "match", "condition": {"op": "eq", "left": {"ref": {"source": "task", "pointer": "/left"}}, "right": {"literal": True}},
-            "body": body("yes", steps[0])}], "default": {"id": "fallback", "body": body("no", steps[1])}}]}}
+            "id": "choice", "kind": "if", "name": "条件分支", "cases": [{"id": "match", "name": "分支 1", "condition": {"op": "eq", "left": {"ref": {"source": "task", "pointer": "/left"}}, "right": {"literal": True}},
+            "body": body("yes", steps[0])}], "default": {"id": "fallback", "name": "否则", "body": body("no", steps[1])}}]}}
         current = api.describe("task", task)["definition_hash"]
         api.author("task.flow.save", {"task_id": task, "flow": flow, "expected_hash": current}, "save-branches")
         current = api.describe("task", task)["definition_hash"]
-        api.execute("task.flow.confirm", {"task_id": task, "expected_hash": current}, "confirm-branches")
         for name in ("left", "right"):
             run = api.execute("task.run", {"task_id": task, "inputs": {"left": name == "left"},
                               "expected_hash": current}, "run-" + name)
@@ -111,12 +110,11 @@ class AgentWorkflowTests(CoreFixture):
         step = self.step(task, bindings={"value": {"ref": {"source": "loop", "node_id": "each", "field": "item", "pointer": ""}}})
         api.execute("step.confirm.manual", {"step_id": step["step_id"], "expected_hash": step["content_hash"]}, "loop-manual-confirm")
         flow = {"version": 2, "root": {"id": "root", "kind": "sequence", "children": [{
-            "id": "each", "kind": "foreach", "items": {"literal": [2, 3]}, "max_items": 2,
+            "id": "each", "kind": "foreach", "name": "列表遍历", "items": {"literal": [2, 3]}, "max_items": 2,
             "body": {"id": "body", "kind": "sequence", "children": [{"id": step["step_id"], "kind": "action", "step_id": step["step_id"]}]}}]}}
         api.author("task.flow.save", {"task_id": task, "flow": flow,
                    "expected_hash": api.describe("task", task)["definition_hash"]}, "loop-flow")
         current = api.describe("task", task)["definition_hash"]
-        api.execute("task.flow.confirm", {"task_id": task, "expected_hash": current}, "loop-confirm")
         run = api.execute("task.run", {"task_id": task, "expected_hash": current}, "loop-run")
         self.assertEqual(api.wait(run["run_id"], timeout=10)["status"], "SUCCEEDED")
         values = api.inspect("output", run["run_id"], step_id=step["step_id"], item_pointer="/value", loop_node_id="each")
@@ -127,8 +125,6 @@ class AgentWorkflowTests(CoreFixture):
         package = api.inspect("package", task)
         self.assertEqual(package["format"], "taskweave-task-3")
         package["origin"] = "ai_generated"
-        package["flow_validation_state"] = "DRAFT"
-        package["flow_validation_state"] = "DRAFT"
         for entry in package["steps"]:
             entry["validation_state"] = "DRAFT"
         imported = api.author("task.import", {"package": package}, "import-loop-package")
@@ -256,9 +252,8 @@ class AgentWorkflowTests(CoreFixture):
         task = self.task()
         step = self.step(task, source='async def run(ctx, inputs):\n    return ctx.result(data={"password": "loop-secret", "image_base64": "aW1hZ2U="})\n')
         self.app.steps.confirm_manual(step['step_id'], step['content_hash'])
-        flow = {'version': 2, 'root': {'id': 'root', 'kind': 'sequence', 'children': [{'id': 'each', 'kind': 'foreach', 'items': {'literal': [1]}, 'body': {'id': 'body', 'kind': 'sequence', 'children': [{'id': 'action', 'kind': 'action', 'step_id': step['step_id']}]}}]}}
+        flow = {'version': 2, 'root': {'id': 'root', 'kind': 'sequence', 'children': [{'id': 'each', 'kind': 'foreach', 'name': '列表遍历', 'items': {'literal': [1]}, 'body': {'id': 'body', 'kind': 'sequence', 'children': [{'id': 'action', 'kind': 'action', 'step_id': step['step_id']}]}}]}}
         self.app.tasks.save_flow(task, flow, self.app.tasks.definition_hash(task))
-        self.app.tasks.confirm_flow(task, self.app.tasks.definition_hash(task))
         run = self.run_task(task)
         selected = api.inspect('output', run['run_id'], step_id=step['step_id'], item_pointer='/password', loop_node_id='each')
         self.assertNotIn('loop-secret', str(selected))
@@ -304,8 +299,8 @@ class AgentWorkflowTests(CoreFixture):
     def test_context_default_has_no_preview_and_explicit_image_choice_is_separate(self):
         api = self.use_evidence_plugin()
         task = self.task()
-        step = self.step(task, capabilities=["demo.echo"])
-        params = {"step_id": step["step_id"], "provider_id": "demo.page"}
+        step = self.step(task, capabilities=["fixture.echo"])
+        params = {"step_id": step["step_id"], "provider_id": "fixture.page"}
         default = api.context("context.read", params, "collect-default")
         self.assertEqual(default["items"][0]["content"], "text-only")
         hidden = api.context("context.read", {**params, "include_view": True}, "collect-hidden-preview")
@@ -316,10 +311,9 @@ class AgentWorkflowTests(CoreFixture):
     def test_candidate_validation_reports_error_level_plugin_diagnostics(self):
         api = self.use_evidence_plugin()
         task = self.task()
-        self.step(task, name="lint-error", capabilities=["demo.echo"])
+        self.step(task, name="lint-error", capabilities=["fixture.echo"])
         package = self.app.tasks.export(task)
         package["origin"] = "ai_generated"
-        package["flow_validation_state"] = "DRAFT"
         result = api.author("candidate.validate", {"package": package})
         self.assertFalse(result["valid"])
         self.assertEqual(result["diagnostics"][0]["code"], "REQUIRED_ACTION_ARGUMENT")
@@ -340,7 +334,7 @@ class AgentWorkflowTests(CoreFixture):
         from unittest.mock import patch
         api = self.agent()
         task = self.task()
-        step = self.step(task, source='async def run(ctx, inputs):\n    await ctx.call("demo.wait", {"seconds": 2})\n    return ctx.result(data={})\n', capabilities=["demo.wait"])
+        step = self.step(task, source='async def run(ctx, inputs):\n    await ctx.call("fixture.wait", {"seconds": 2})\n    return ctx.result(data={})\n', capabilities=["fixture.wait"])
         api.execute("step.confirm.manual", {"step_id": step["step_id"], "expected_hash": step["content_hash"]}, "pause-confirm")
         sequence = api.author("sequence.save", {"name": "Pause", "nodes": [{"node_id": "one", "task_id": task,
             "environment_id": None, "inputs": {}, "step_inputs": {}}], "input_schema": {"type": "object"}}, "pause-definition")
@@ -363,7 +357,7 @@ class AgentWorkflowTests(CoreFixture):
         import time
         api = self.agent()
         task = self.task()
-        step = self.step(task, source='async def run(ctx, inputs):\n    await ctx.call("demo.wait", {"seconds": 10})\n    return ctx.result(data={})\n', capabilities=["demo.wait"])
+        step = self.step(task, source='async def run(ctx, inputs):\n    await ctx.call("fixture.wait", {"seconds": 10})\n    return ctx.result(data={})\n', capabilities=["fixture.wait"])
         api.execute("step.confirm.manual", {"step_id": step["step_id"], "expected_hash": step["content_hash"]}, "unknown-confirm")
         run = api.execute("task.run", {"task_id": task, "expected_hash": api.describe("task", task)["definition_hash"]}, "unknown-run")
         deadline = time.monotonic() + 5

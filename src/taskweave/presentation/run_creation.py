@@ -15,7 +15,8 @@ class RunCreationApplication(Protocol):
     @overload
     async def call(self, operation: Literal['run.create'], *, task_id: str, inputs: dict[str, JSON],
                    step_inputs: dict[str, dict[str, JSON]], environment_id: str | None,
-                   defer_inputs: bool) -> RunSummary: ...
+                   defer_inputs: bool, initial_start_step_id: str | None = None,
+                   single_step: bool = False) -> RunSummary: ...
     @overload
     async def call(self, operation: Literal['run.start'], *, run_id: str, command_id: str,
                    mode: str, start_step_id: str | None) -> CommandResult: ...
@@ -83,22 +84,30 @@ class RunCreation:
             return True, None
         return False, None
 
-    async def submit(self, *, from_flow_start=False):
-        # Snapshot selection before awaiting: accepted creation always starts the
-        # same run, even if another event changes the visible selection meanwhile.
-        task_id, step_id = self.task_id, self.start_step_id
+    async def submit(self, *, from_flow_start=False, start_immediately=True, single_step=False):
+        task_id = self.task_id
+        start_step_id = None if from_flow_start else self.start_step_id
         draft = self.input_draft
+        steps = self.steps if from_flow_start else self.steps[self.steps.index(self.selected_step):]
+        options = {'single_step': True} if single_step else {}
+        if not start_immediately and start_step_id is not None:
+            options['initial_start_step_id'] = start_step_id
         response = await self.application.call(
             'run.create', task_id=task_id, inputs=draft.task_values(),
-            step_inputs=draft.step_values([step['step_id'] for step in self.steps]
-                if from_flow_start else [step['step_id'] for step in self.steps[self.steps.index(self.selected_step):]]),
-            environment_id=draft.environment_id or None, defer_inputs=True,
+            step_inputs=draft.step_values([step['step_id'] for step in steps]),
+            environment_id=draft.environment_id or None, defer_inputs=True, **options,
         )
         run_id = response['run_id']
         self.execution_state.run_id = run_id
-        if self.execution_state.task_ids and task_id not in self.execution_state.task_ids:
-            self.execution_state.task_ids.append(task_id)
-        await self.application.call('run.start', run_id=run_id,
-                                    command_id=str(uuid4()), mode='ALL',
-                                    start_step_id=None if from_flow_start else step_id)
+        if start_immediately:
+            if self.execution_state.task_ids and task_id not in self.execution_state.task_ids:
+                self.execution_state.task_ids.append(task_id)
+            await self.application.call('run.start', run_id=run_id,
+                                        command_id=str(uuid4()), mode='ALL',
+                                        start_step_id=start_step_id)
+        else:
+            # Open the new record even when the previous list excluded READY runs.
+            self.execution_state.task_ids = []
+            self.execution_state.statuses = []
+            self.execution_state.search_query = ''
         return run_id

@@ -12,11 +12,57 @@ from taskweave.desktop.workbench import Workbench
 from taskweave.presentation.flow_editor import find_node
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
-from nicegui import ui
+from nicegui import core, ui
+from taskweave.desktop.components.sequence_execution import SequenceExecution
 from taskweave.desktop.pages.sequences import SequencesPage
 
 
 class SequenceCanvasTests(CoreFixture):
+    def test_open_original_task_from_nested_node_menu_preserves_combination_draft(self):
+        first = self.task()
+        target = self.task()
+        self.step(first, name='First task step')
+        self.step(target, name='Referenced task step')
+        client = Client(page('/sequence-open-original-task'))
+
+        async def scenario():
+            with client, patch.object(core, 'loop', asyncio.get_running_loop()):
+                workbench = Workbench(DesktopController(self.app))
+                await workbench.navigate('sequences')
+                editor = workbench.sequences_page
+                editor.draft.add(first)
+                await editor.flow_editor.add('foreach')
+                loop_id = editor.flow_editor.selected
+                loop, _ = find_node(editor.draft.flow, loop_id)
+                target_node = editor.draft.add(target, parent_id=loop['body']['id'])
+                await editor.refresh_structure()
+                editor.flow_editor.form.limit.set_value(12)
+
+                card = editor.flow_editor.tree.nodes[target_node]
+                items = [element for element in card.descendants()
+                         if getattr(element, 'text', None) == '打开原任务']
+                self.assertEqual(len(items), 1)
+                menu_item = items[0].parent_slot.parent
+                click = next(event for event in menu_item._event_listeners.values() if event.type == 'click')
+                pending = asyncio.all_tasks()
+                menu_item._handle_event({'listener_id': click.id, 'args': {}})
+                await asyncio.gather(*(asyncio.all_tasks() - pending))
+
+                self.assertEqual(workbench.page, 'editor')
+                self.assertEqual(workbench.task_id, target)
+                self.assertEqual(workbench.tasks_page.workspace_tab, 'steps')
+                self.assertIn('Referenced task step',
+                              [getattr(element, 'text', None) for element in client.elements.values()])
+                await workbench.navigate('sequences')
+                self.assertEqual(editor.flow_editor.form.limit.value, 12)
+                self.assertEqual(self.app.sequences.list(), [])
+                editor.dispose()
+
+        try:
+            asyncio.run(scenario())
+        finally:
+            client.delete()
+
     def test_add_after_control_selects_task_and_preserves_control_form(self):
         task = self.task()
         client = Client(page('/sequence-add-selection'))
@@ -134,7 +180,7 @@ class SequenceCanvasTests(CoreFixture):
         self.app.confirm_step_manual(step['step_id'], step['content_hash'])
         node = {'node_id': 'unreached', 'task_id': task, 'environment_id': None, 'inputs': {}, 'step_inputs': {}}
         flow = {'version': 2, 'root': {'id': 'root', 'kind': 'sequence', 'children': [
-            {'id': 'each', 'kind': 'foreach', 'items': {'literal': 42}, 'body': {'id': 'body', 'kind': 'sequence', 'children': [
+            {'id': 'each', 'kind': 'foreach', 'name': '列表遍历', 'items': {'literal': 42}, 'body': {'id': 'body', 'kind': 'sequence', 'children': [
                 {'id': 'unreached', 'kind': 'action', 'step_id': 'unreached'}]}}]}}
         saved = self.app.sequences.save('Invalid runtime list', [node], {'type': 'object'}, flow=flow)
         run = self.app.sequences.prepare_start(saved['sequence_id'], 'invalid-list', {})
@@ -144,12 +190,15 @@ class SequenceCanvasTests(CoreFixture):
         client = Client(page('/sequence-control-error'))
         async def scenario():
             with client:
-                editor = SequencesPage(SimpleNamespace(), lambda label, callback, **kwargs: ui.button(label, on_click=callback),
-                                       AsyncMock(), identity=lambda: 'sequences')
-                await editor._run_controls(run)
-                texts = [getattr(element, 'text', '') for element in client.elements.values()]
-                self.assertIn('删除运行记录', texts)
-                self.assertNotIn('重试步骤', texts)
+                view = SequenceExecution(DesktopController(self.app),
+                    lambda label, callback, **kwargs: ui.button(label, on_click=callback),
+                    AsyncMock(), identity=lambda: 'sequences')
+                await view.render(run)
+                buttons = {element.text: element for element in client.elements.values()
+                           if isinstance(element, ui.button)}
+                self.assertIn('删除执行', buttons)
+                self.assertTrue(buttons['删除执行'].enabled)
+                self.assertNotIn('重试步骤', buttons)
         try:
             asyncio.run(scenario())
         finally:

@@ -16,7 +16,7 @@ class CoordinatorPool:
     Core owns lifecycle only; plugin resources remain inside each coordinator's
     worker and are still opened/closed exclusively by ResourceProvider hooks.
     """
-    def __init__(self, runs: PoolRunStore, tasks: TaskRepository, steps: StepRepository, environments: EnvironmentRepository, results: ResultRepository, registry, factory, home, max_concurrency=8, *, coordinator_factory: Callable[[], Coordinator] | None = None):
+    def __init__(self, runs: PoolRunStore, tasks: TaskRepository, steps: StepRepository, environments: EnvironmentRepository, results: ResultRepository, registry, factory, home, max_concurrency=8, *, coordinator_factory: Callable[[], Coordinator]):
         self.runs, self.tasks, self.steps, self.environments, self.results = runs, tasks, steps, environments, results
         self._registry, self.factory = registry, factory
         self.home = Path(home).resolve()
@@ -24,12 +24,11 @@ class CoordinatorPool:
         self.lock = threading.RLock()
         self.max_concurrency = max_concurrency
         self.execution_capacity = ExecutionCapacity(max_concurrency)
+        self.on_available = None
         self.instances = {}
         self.run_coordinators = {}
         self.last = None
-        self._coordinator_factory = coordinator_factory or (lambda: Coordinator(
-            runs, tasks, steps, environments, results, self.registry, factory, self.home, recover=False,
-        ))
+        self._coordinator_factory = coordinator_factory
         self.runs.recover()
 
     @property
@@ -59,6 +58,7 @@ class CoordinatorPool:
             self.instances[key] = coordinator
         if coordinator is not None:
             coordinator.execution_capacity = self.execution_capacity
+            coordinator.on_available = self.on_available
             self.last = coordinator
             self.run_coordinators[run_id] = coordinator
         return coordinator
@@ -95,7 +95,7 @@ class CoordinatorPool:
             raise TaskError('ENVIRONMENT_CHANGED', '所选现场的环境配置已变化')
         if json.loads(run['plugin_versions_json']) != self.registry.versions:
             raise TaskError('PLUGIN_VERSION_MISMATCH')
-        if run['status'] == 'RUNNING' or (coordinator.thread and coordinator.thread.is_alive()):
+        if run['status'] == 'RUNNING' or coordinator.executing():
             raise TaskError('RUN_BUSY', '该现场正在执行步骤')
         workers = ([worker for worker, _ in coordinator._retained_branch_contexts(run_id).values()]
                    if coordinator.branch_workers else [coordinator])
@@ -113,7 +113,9 @@ class CoordinatorPool:
         coordinator = self._coordinator_factory()
         coordinator.explicit_scene = True
         coordinator.execution_capacity = self.execution_capacity
+        coordinator.on_available = self.on_available
         if owner is not None:
+            coordinator.borrowed_scene = True
             coordinator.transport = owner.transport
             coordinator.cancel = owner.cancel
             coordinator.context_session_id = owner.context_session_id
@@ -142,8 +144,8 @@ class CoordinatorPool:
         with self.lock:
             coordinator = self._for_run(run_id)
             coordinator.max_parallel_actions = self.max_concurrency
-            active = sum(bool(item.thread and item.thread.is_alive()) for item in self.instances.values())
-            if not (coordinator.thread and coordinator.thread.is_alive()) and active >= self.max_concurrency:
+            active = sum(item.executing() for item in self.instances.values())
+            if not coordinator.executing() and active >= self.max_concurrency:
                 raise TaskError('EXECUTOR_CAPACITY', f'执行器已达并发上限 {self.max_concurrency}')
             return coordinator.start(run_id, *args, **kwargs)
 
@@ -151,18 +153,39 @@ class CoordinatorPool:
         value = int(value)
         if not 1 <= value <= 8:
             raise TaskError('FORM_INVALID', '执行器并发线程数必须在 1 到 8 之间')
+        previous = self.max_concurrency
         self.max_concurrency = value
         self.execution_capacity.resize(value)
+        if value > previous and self.on_available is not None:
+            self.on_available('')
         return value
     def control(self, run_id, *args, **kwargs): return self._for_run(run_id).control(run_id, *args, **kwargs)
     def restart(self, run_id, *args, **kwargs):
         with self.lock:
             return self._for_run(run_id).restart(run_id, *args, **kwargs)
+    def save_prefills(self, run_id, *args, **kwargs):
+        return self._for_run(run_id).save_prefills(run_id, *args, **kwargs)
     def reconcile(self, attempt_id, *args, **kwargs):
         run_id = self.runs.attempt_run_id(attempt_id)
         return self._for_run(run_id).reconcile(attempt_id, *args, **kwargs)
     def provide_inputs(self, run_id, *args, **kwargs): return self._for_run(run_id).provide_inputs(run_id, *args, **kwargs)
     def wait(self, run_id, *args, **kwargs): return self._for_run(run_id).wait(run_id, *args, **kwargs)
+    def child_is_executing(self, run_id):
+        with self.lock:
+            owner = self.run_coordinators.get(run_id)
+            return bool(owner and owner.session_run_id == run_id and owner.executing())
+
+    def execution_progress(self, run_id):
+        run = self.runs.execution_progress(run_id)
+        coordinator = self.run_coordinators.get(run_id)
+        retained = False
+        if coordinator is not None:
+            with coordinator.lock:
+                process = coordinator.process
+                retained = coordinator.session_run_id == run_id and process is not None and process.is_alive()
+        run['can_end'] = run['status'] != 'CANCELLED' and (retained or bool(self.runs.runtime_lease(run_id)))
+        return run
+
     def describe_run(self, run_id):
         coordinator = self._for_run(run_id, create=False)
         if coordinator is None:
@@ -239,7 +262,7 @@ class CoordinatorPool:
             coordinator = self.instances.get(key)
             if coordinator is None:
                 return True
-            if coordinator.thread and coordinator.thread.is_alive():
+            if coordinator.executing():
                 return False
             try:
                 with coordinator.scene_guard():
@@ -254,30 +277,29 @@ class CoordinatorPool:
             return True
     def clear_task_runs(self, task_id):
         with self.lock:
+            runs = self.runs.independent_runs_for_task(task_id)
+            run_ids = {run['run_id'] for run in runs}
+            if any(run['status'] == 'RUNNING' for run in runs):
+                raise TaskError('RUN_BUSY', '请先结束正在执行的步骤')
             selected = []
             for key, coordinator in list(self.instances.items()):
                 belongs = key == ('trial', task_id)
-                if not belongs and coordinator.session_run_id:
-                    try:
-                        belongs = self.runs.run(coordinator.session_run_id)['task_id'] == task_id
-                    except TaskError as exc:
-                        if exc.code != 'NOT_FOUND':
-                            raise
-                        belongs = True
+                if not belongs:
+                    belongs = (coordinator.session_run_id or key[1]) in run_ids
                 if belongs:
                     with coordinator.lock:
                         if coordinator.has_context_recordings():
                             raise TaskError('CONTEXT_RECORDING_PENDING', '请先处理未保存录制，再清理运行')
-                        if coordinator.thread and coordinator.thread.is_alive():
+                        if coordinator.executing():
                             raise TaskError('RUN_BUSY', '请先结束正在执行的步骤')
                         coordinator.assert_scene_idle()
-                    selected.append((key, coordinator))
-            if any(run['status'] == 'RUNNING' for run in self.runs.runs_for_task(task_id)):
-                raise TaskError('RUN_BUSY', '请先结束正在执行的步骤')
-            for key, coordinator in selected:
+                    selected.append(coordinator)
+            for coordinator in selected:
                 with coordinator.scene_guard():
-                    coordinator.close()
+                    coordinator.close(preserve_borrowed_scene=True)
                 self._forget(coordinator)
+                if self.last is coordinator:
+                    self.last = None
             helper = self._coordinator_factory()
             return helper.clear_task_runs(task_id)
     def _stop_worker(self, force=False):

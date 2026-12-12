@@ -14,8 +14,9 @@ from taskweave.core.ports import (
     PreparedResult,
 )
 from taskweave.core.validation import TaskError
-from taskweave.infrastructure.storage import Results, uid, connect
-from taskweave.plugins.demo import DemoPlugin, TextPlugin
+from taskweave.infrastructure.storage import Results
+from taskweave.infrastructure.sqlite_storage import uid, connect
+from tests._plugin_fixture import FixturePlugin, TextPlugin
 from taskweave.plugins.manager import PluginManager
 from taskweave.plugins.registry import Registry
 
@@ -31,58 +32,58 @@ class Entry:
 
 class ContractTests(unittest.TestCase):
     def test_dependency_versions_cycle_core_api_and_duplicate(self):
-        demo = DemoPlugin()
+        fixture = FixturePlugin()
         text = TextPlugin()
         text.manifest = lambda: {
             "id": "text",
             "api_version": 1,
             "package_version": "1.0.0",
-            "dependencies": {"demo": ">=1,<2"},
+            "dependencies": {"fixture": ">=1,<2"},
         }
-        self.assertEqual(set(Registry([text, demo]).versions), {"text", "demo"})
+        self.assertEqual(set(Registry([text, fixture]).versions), {"text", "fixture"})
         with self.assertRaises(TaskError):
             Registry([text])
         with self.assertRaises(TaskError):
-            Registry([demo, demo])
-        demo.manifest = lambda: {
-            "id": "demo",
+            Registry([fixture, fixture])
+        fixture.manifest = lambda: {
+            "id": "fixture",
             "api_version": 1,
             "package_version": "1.0.0",
             "dependencies": {"text": ">=1"},
         }
-        with self.assertRaisesRegex(TaskError, "text|demo"):
-            Registry([demo, text])
+        with self.assertRaisesRegex(TaskError, "text|fixture"):
+            Registry([fixture, text])
         for overrides in [
             {"api_version": 2},
             {"core_requires": ">=99"},
             {"package_version": "bad"},
         ]:
-            demo = DemoPlugin()
-            demo.manifest = lambda: {
-                "id": "demo",
+            fixture = FixturePlugin()
+            fixture.manifest = lambda: {
+                "id": "fixture",
                 "api_version": 1,
                 "package_version": "1.0.0",
                 **overrides,
             }
             with self.assertRaises(TaskError):
-                Registry([demo])
+                Registry([fixture])
 
     def test_discovery_disabled_load_failure_and_atomic_enable(self):
         with tempfile.TemporaryDirectory() as home:
             entries = [
-                Entry("demo", DemoPlugin),
+                Entry("fixture", FixturePlugin),
                 Entry("text", TextPlugin),
                 Entry("broken", lambda: (_ for _ in ()).throw(RuntimeError())),
             ]
             manager = PluginManager(home, entries)
             self.assertEqual(
-                manager.registry(["demo", "text"]).versions, {"demo": "1.0.0", "text": "1.0.0"}
+                manager.registry(["fixture", "text"]).versions, {"fixture": "1.0.0", "text": "1.0.0"}
             )
             with self.assertRaises(TaskError):
                 manager.configure("broken", True)
             self.assertFalse(manager.path.exists())
-            manager.configure("demo", True)
-            manager.configure("demo", False)
+            manager.configure("fixture", True)
+            manager.configure("fixture", False)
             self.assertEqual(manager.enabled(), [])
             with self.assertRaises(TaskError):
                 PluginManager(home, [entries[1], entries[1]]).registry(["text"])
@@ -90,48 +91,48 @@ class ContractTests(unittest.TestCase):
                 manager.configure("absent", True)
 
     def test_action_schema_and_authoring_conflict(self):
-        demo = DemoPlugin()
-        action = demo.actions()["demo.echo"]
+        fixture = FixturePlugin()
+        action = fixture.actions()["fixture.echo"]
         action.spec = replace(action.spec, id="other.echo")
-        demo.actions = lambda: {"demo.echo": action}
+        fixture.actions = lambda: {"fixture.echo": action}
         with self.assertRaises(TaskError):
-            Registry([demo])
-        demo = DemoPlugin()
+            Registry([fixture])
+        fixture = FixturePlugin()
         text = TextPlugin()
-        demo.authoring = lambda ids: AuthoringContribution(
+        fixture.authoring = lambda ids: AuthoringContribution(
             "a", constraints={"locator_style": "a"}
         )
         text.authoring = lambda ids: AuthoringContribution(
             "b", constraints={"locator_style": "b"}
         )
         with self.assertRaisesRegex(TaskError, "locator_style"):
-            Registry([demo, text]).contributions(["demo.echo", "text.upper"])
-        demo.authoring = lambda ids: AuthoringContribution(
+            Registry([fixture, text]).contributions(["fixture.echo", "text.upper"])
+        fixture.authoring = lambda ids: AuthoringContribution(
             "override", constraints={"content_format": "sql"}
         )
         with self.assertRaisesRegex(TaskError, "content_format"):
-            Registry([demo]).contributions(["demo.echo"])
+            Registry([fixture]).contributions(["fixture.echo"])
 
     def test_table_schema_changes_require_explicit_maintenance(self):
         class Handler:
             columns = {"value": "TEXT"}
 
             def schema(self):
-                return {"tables": {"p_demo_items": self.columns},
-                        "indexes": {"p_demo_items": [["run_id", "step_id"]]}}
+                return {"tables": {"p_fixture_items": self.columns},
+                        "indexes": {"p_fixture_items": [["run_id", "step_id"]]}}
 
             def prepare(self, request):
-                return PreparedResult("table", table_name="p_demo_items", rows=request.payload)
+                return PreparedResult("table", table_name="p_fixture_items", rows=request.payload)
 
-        registry = Registry([DemoPlugin()])
+        registry = Registry([FixturePlugin()])
         handler = Handler()
-        registry.handlers["demo.items"] = handler
+        registry.handlers["fixture.items"] = handler
         with tempfile.TemporaryDirectory() as home:
             task = uid()
 
             def persist(row):
                 scoped = Results(home, Scope(task, uid(), uid(), uid()), registry)
-                scoped.persist(StepResult(outputs=[ResultRequest("demo.items", "items", [row])]))
+                scoped.persist(StepResult(outputs=[ResultRequest("fixture.items", "items", [row])]))
                 return scoped.path
 
             path = persist({"value": "before"})
@@ -140,24 +141,24 @@ class ContractTests(unittest.TestCase):
                 persist({"value": "after", "extra": "new"})
             self.assertEqual(error.exception.code, "TABLE_SCHEMA_MISMATCH")
             with connect(path) as db:
-                self.assertEqual([tuple(r) for r in db.execute("SELECT value FROM p_demo_items")], [("before",)])
-                self.assertNotIn("extra", [r[1] for r in db.execute("PRAGMA table_info(p_demo_items)")])
-                self.assertEqual(db.execute("SELECT table_name FROM plugin_table_schemas").fetchone()[0], "p_demo_items")
+                self.assertEqual([tuple(r) for r in db.execute("SELECT value FROM p_fixture_items")], [("before",)])
+                self.assertNotIn("extra", [r[1] for r in db.execute("PRAGMA table_info(p_fixture_items)")])
+                self.assertEqual(db.execute("SELECT table_name FROM plugin_table_schemas").fetchone()[0], "p_fixture_items")
             handler.columns = {"value": "TEXT"}
             persist({"value": "after"})
             with connect(path) as db:
-                self.assertEqual(db.execute("SELECT count(*) FROM p_demo_items").fetchone()[0], 2)
+                self.assertEqual(db.execute("SELECT count(*) FROM p_fixture_items").fetchone()[0], 2)
 
     def test_missing_enabled_package_does_not_block_unrelated_plugins(self):
         with tempfile.TemporaryDirectory() as home:
             manager = PluginManager(
-                home, [Entry("demo", DemoPlugin), Entry("text", TextPlugin)]
+                home, [Entry("fixture", FixturePlugin), Entry("text", TextPlugin)]
             )
             manager.path.write_text(
-                json.dumps({"format": 1, "enabled": ["demo", "text", "missing"]})
+                json.dumps({"format": 1, "enabled": ["fixture", "text", "missing"]})
             )
             registry = manager.registry(strict=False)
-            self.assertEqual(set(registry.versions), {"demo", "text"})
+            self.assertEqual(set(registry.versions), {"fixture", "text"})
             self.assertEqual(registry.load_errors, {"missing": "PLUGIN_NOT_INSTALLED"})
             self.assertTrue(
                 any(r["id"] == "missing" and r.get("error") for r in manager.catalog())

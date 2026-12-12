@@ -1,5 +1,6 @@
 """Installed plugin list and selected capability detail."""
 
+import asyncio
 import json
 from nicegui import ui
 from taskweave.desktop.pages.base import Page
@@ -27,6 +28,7 @@ class PluginsPage(Page):
     def __init__(self, controller, button, repaint):
         self.controller, self.button, self.repaint = controller, button, repaint
         self.selection = PluginSelection()
+        self._generation = 0
 
     @property
     def selected_plugin_id(self): return self.selection.selected_plugin_id
@@ -42,10 +44,14 @@ class PluginsPage(Page):
     def status_filter(self, value): self.selection.status_filter = value
 
     async def render(self):
+        self._generation += 1
+        generation = self._generation
         catalog = await self.controller.call("capabilities")
         installed = await self.controller.call("plugin.list")
+        if generation != self._generation:
+            return
         installed = sorted(
-            (plugin for plugin in installed if plugin["id"] not in {"demo", "sample", "text"}),
+            installed,
             key=lambda item: (not item["enabled"], item["id"]),
         )
         self.selection.load(installed)
@@ -64,17 +70,39 @@ class PluginsPage(Page):
 
             detail = ui.column().classes("tw-content tw-plugin-detail min-w-0 gap-3")
 
+        rows = {}
+        mutation_lock = asyncio.Lock()
+        shown_plugin_id = object()
+        with plugin_list:
+            empty = ui.label().classes("text-sm text-gray-500")
+
+        def current():
+            return generation == self._generation and not detail.is_deleted
+
         def render_plugin_list():
             visible = self.selection.visible()
-            plugin_list.clear()
-            with plugin_list:
-                if not visible:
-                    ui.label("没有匹配的插件" if installed else "没有发现已安装的插件").classes("text-sm text-gray-500")
-                for plugin in visible:
-                    selected = plugin["id"] == self.selected_plugin_id
-                    with ui.column().classes("w-full rounded-lg border border-gray-200 p-2 gap-1" + (" tw-selected" if selected else "")):
-                        self.button(plugin["id"], lambda item=plugin: self.select_plugin(item["id"]), flat=True).classes("w-full justify-start text-left")
-                        ui.label(("已启用 · " if plugin["enabled"] else "未启用 · ") + plugin["id"]).classes("text-xs text-gray-500")
+            visible_ids = {plugin['id'] for plugin in visible}
+            ids = {plugin['id'] for plugin in installed}
+            for plugin_id in list(rows):
+                if plugin_id not in ids:
+                    rows.pop(plugin_id)[0].delete()
+            empty.text = "没有匹配的插件" if installed else "没有发现已安装的插件"
+            empty.set_visibility(not visible)
+            for index, plugin in enumerate(installed):
+                plugin_id = plugin['id']
+                if plugin_id not in rows:
+                    with plugin_list:
+                        with ui.column().classes("w-full rounded-lg border border-gray-200 p-2 gap-1") as row:
+                            self.button(plugin_id, lambda key=plugin_id: self.select_plugin(key), flat=True).classes("w-full justify-start text-left")
+                            state = ui.label().classes("text-xs text-gray-500")
+                    rows[plugin_id] = row, state
+                row, state = rows[plugin_id]
+                row.classes(add='tw-selected' if plugin_id == self.selected_plugin_id else '',
+                            remove='tw-selected' if plugin_id != self.selected_plugin_id else '')
+                row.set_visibility(plugin_id in visible_ids)
+                state.text = ("已启用 · " if plugin['enabled'] else "未启用 · ") + plugin_id
+                if plugin_list.default_slot.children.index(row) != index + 1:
+                    row.move(plugin_list, index + 1)
 
         def render_selected_plugin():
             detail.clear()
@@ -94,8 +122,24 @@ class PluginsPage(Page):
                             ui.label(f"{version_label} · {status_label}").classes("text-sm text-gray-500")
 
                     async def toggle(plugin=selected):
-                        await self.controller.call("plugin.configure", plugin_id=plugin["id"], enabled=not plugin["enabled"])
-                        await self.repaint()
+                        nonlocal catalog, installed
+                        async with mutation_lock:
+                            latest = next((item for item in installed if item['id'] == plugin['id']), None)
+                            if (not current() or self.selected_plugin_id != plugin['id']
+                                    or latest is None or latest['enabled'] != plugin['enabled']):
+                                return
+                            await self.controller.call("plugin.configure", plugin_id=plugin["id"], enabled=not plugin["enabled"])
+                            refreshed_catalog = await self.controller.call("capabilities")
+                            refreshed_installed = await self.controller.call("plugin.list")
+                            if not current():
+                                return
+                            catalog = refreshed_catalog
+                            installed = sorted(
+                                refreshed_installed,
+                                key=lambda item: (not item['enabled'], item['id']),
+                            )
+                            self.selection.load(installed)
+                            render(force_detail=self.selected_plugin_id == plugin['id'])
 
                     self.button("停用" if selected["enabled"] else "启用", toggle, primary=not selected["enabled"])
                 error = selected.get("error") or catalog["load_errors"].get(name)
@@ -189,9 +233,14 @@ class PluginsPage(Page):
                     if error:
                         ui.label("加载错误：" + str(error)).classes("text-red-700 whitespace-pre-wrap")
 
-        def render():
+        def render(*, force_detail=False):
+            nonlocal shown_plugin_id
+            if not current():
+                return
             render_plugin_list()
-            render_selected_plugin()
+            if force_detail or shown_plugin_id != self.selected_plugin_id:
+                shown_plugin_id = self.selected_plugin_id
+                render_selected_plugin()
 
         self._render = render
         def search_changed(event):
@@ -208,3 +257,7 @@ class PluginsPage(Page):
         self.selected_plugin_id = plugin_id
         if getattr(self, "_render", None):
             self._render()
+
+    def dispose(self):
+        self._generation += 1
+        self._render = None

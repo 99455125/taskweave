@@ -155,7 +155,7 @@ class StepList:
             if not await repaint_if_current(identity):
                 return
             with feedback_client:
-                ui.notify("全部步骤已确认", type="positive")
+                ui.notify(f"全部步骤已确认（{result.confirmed_count}/{result.total} 步）", type="positive")
 
         selected_index = next((i for i, item in enumerate(steps) if item["step_id"] == selected_id), -1)
         self.actions = {

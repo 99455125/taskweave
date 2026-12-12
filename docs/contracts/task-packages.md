@@ -10,10 +10,10 @@
 | origin | task_export或ai_generated |
 | task | name、description、input_schema |
 | steps | 最多1000项；每项key、validation_state、document |
-| flow、flow_validation_state | 必填；流程树动作通过步骤key关联，导入时映射为新身份 |
+| flow | 必填；流程树动作通过步骤key关联，导入时映射为新身份 |
 | contexts | 可选；只有task_export来源可以携带上下文组 |
 
-步骤document遵守[步骤契约](steps.md)，导出包包含完整字段；validation_state取DRAFT或VALIDATED，实际确认还须依据内容、来源和运行时验证规则。顶层和步骤定义不接纳任意未知字段。流程使用`version: 2`与`root`，条件节点声明`cases`和`default`，每条分支拥有身份与流程体；精确结构及引用校验见[task_flow.py](../../src/taskweave/core/task_flow.py)。
+步骤document遵守[步骤契约](steps.md)，导出包包含完整字段；validation_state取DRAFT或VALIDATED，实际确认还须依据内容、来源和运行时验证规则。顶层和步骤定义不接纳任意未知字段。流程使用`version: 2`与`root`，条件节点声明`cases`和`default`，控制节点与各分支携带必填名称和可选说明，每条分支拥有独立身份与流程体；精确结构及引用校验见[task_flow.py](../../src/taskweave/core/task_flow.py)。
 
 ## 身份与材料
 

@@ -17,7 +17,7 @@ class StepDerivationUITests(CoreFixture):
         self.source = self.step(self.task_id, input_schema={'type': 'object', 'properties': {'value': {'type': 'string'}}},
                                 bindings={'value': {'literal': 'shared'}})
         self.contexts = self.app.contexts.contexts
-        self.group = self.contexts.create_step_context_group(self.source['step_id'], 'demo.context', 'Group')
+        self.group = self.contexts.create_step_context_group(self.source['step_id'], 'fixture.context', 'Group')
         self.capture = self.contexts.append_step_context_capture(self.group['context_id'], {'items': [{'content': 'evidence'}]}, label='Evidence')
         self.controller = DesktopController(self.app)
         self.client = Client(page('/derivation-test'))

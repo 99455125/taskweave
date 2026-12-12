@@ -7,16 +7,18 @@ from taskweave.core.validation import TaskError
 from taskweave.core.task_flow import conditional_branches
 
 
-def _walk(node, parent=None):
+def _walk(node, parent=None, *, exclude=None):
+    if node["id"] == exclude:
+        return
     yield node, parent
     if node["kind"] == "sequence":
         for child in node["children"]:
-            yield from _walk(child, node)
+            yield from _walk(child, node, exclude=exclude)
     elif node["kind"] == "if":
         for _, body in conditional_branches(node):
-            yield from _walk(body, node)
+            yield from _walk(body, node, exclude=exclude)
     elif node["kind"] in {"foreach", "loop"}:
-        yield from _walk(node["body"], node)
+        yield from _walk(node["body"], node, exclude=exclude)
 
 
 def find_node(flow, node_id):
@@ -24,15 +26,14 @@ def find_node(flow, node_id):
                  if node["id"] == node_id), (None, None))
 
 
-def sequence_targets(flow):
+def sequence_targets(flow, moving_node_id=None):
     result = [(flow["root"]["id"], "主流程")]
-    for node, _ in _walk(flow["root"]):
-        short = node["id"].replace("control-", "")[:6]
+    for node, _ in _walk(flow["root"], exclude=moving_node_id):
         if node["kind"] == "if":
-            result.extend((body["id"], f"分支 {short} · {identity}") for identity, body in conditional_branches(node))
+            result.extend((branch["body"]["id"], f'{node["name"]} · {branch["name"]}')
+                          for branch in [*node["cases"], node["default"]])
         elif node["kind"] in {"foreach", "loop"}:
-            label = "列表遍历" if node["kind"] == "foreach" else "条件循环"
-            result.append((node["body"]["id"], f"{label} {short} · 循环体"))
+            result.append((node["body"]["id"], f'{node["name"]} · 循环体'))
     return result
 
 
@@ -44,15 +45,15 @@ def insert_control(flow, kind, parent_id="root", index=None):
     node_id = "control-" + uuid4().hex[:12]
     body = {"id": node_id + "-body", "kind": "sequence", "children": []}
     if kind == "if":
-        node = {"id": node_id, "kind": "if", "parallel": False,
-                "cases": [{"id": node_id + "-case", "condition": {"op": "eq", "left": {"literal": True}, "right": {"literal": True}},
+        node = {"id": node_id, "kind": "if", "name": "条件分支", "parallel": False,
+                "cases": [{"id": node_id + "-case", "name": "分支 1", "condition": {"op": "eq", "left": {"literal": True}, "right": {"literal": True}},
                            "body": {"id": node_id + "-then", "kind": "sequence", "children": []}}],
-                "default": {"id": node_id + "-default", "body": {"id": node_id + "-else", "kind": "sequence", "children": []}}}
+                "default": {"id": node_id + "-default", "name": "否则", "body": {"id": node_id + "-else", "kind": "sequence", "children": []}}}
     elif kind == "foreach":
-        node = {"id": node_id, "kind": "foreach", "items": {"literal": []},
+        node = {"id": node_id, "kind": "foreach", "name": "列表遍历", "items": {"literal": []},
                 "max_items": 1000, "body": body}
     elif kind == "loop":
-        node = {"id": node_id, "kind": "loop", "mode": "while",
+        node = {"id": node_id, "kind": "loop", "name": "条件循环", "mode": "while",
                 "condition": {"op": "eq", "left": {"literal": False}, "right": {"literal": True}},
                 "max_iterations": 100, "state_initial": {}, "state_update": {}, "body": body}
     else:
@@ -94,7 +95,7 @@ def update_control(flow, node_id, changes):
     allowed = {"if": {"condition", "outputs", "cases", "default", "parallel"},
                "foreach": {"items", "max_items"},
                "loop": {"mode", "condition", "state_initial", "state_update", "max_iterations"}}[node["kind"]]
-    if set(changes) - allowed:
+    if set(changes) - (allowed | {"name", "description"}):
         raise TaskError("FLOW_EDITOR_FIELD_INVALID")
     node.update(deepcopy(changes))
     return result

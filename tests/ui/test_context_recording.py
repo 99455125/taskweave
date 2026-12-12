@@ -10,7 +10,7 @@ from taskweave.plugins.registry import Registry
 
 class UIRecordingPlugin(RecordingPlugin):
     def manifest(self):
-        return {**super().manifest(),'context_requests':{'demo.page':{'type':'object','properties':{'note':{'type':'string','default':'fixture'}},
+        return {**super().manifest(),'context_requests':{'fixture.page':{'type':'object','properties':{'note':{'type':'string','default':'fixture'}},
                 'x-taskweave-context-recording':True}}}
 
     async def record_context(self, provider_id, ctx, command, request, *, include_view=True):
@@ -36,28 +36,28 @@ class RecordingDraftTests(unittest.TestCase):
         async def scenario(app, client):
             with client:
                 controller = DesktopController(app)
-                task = app.repo.create_task('Capability change recording')['task_id']
-                step = app.repo.save_step(task, {'name': 'Observe', 'capabilities': ['demo.echo']})
+                task = app.repositories.tasks.create_task('Capability change recording')['task_id']
+                step = app.repositories.steps.save_step(task, {'name': 'Observe', 'capabilities': ['fixture.echo']})
                 async def save_editor():
-                    return app.repo.step(step['step_id'])
+                    return app.repositories.steps.step(step['step_id'])
                 panel = StepContextPanel(controller, ContextPageState(), lambda: step['step_id'],
                     None, None, None, None, save_editor=save_editor,
                     plugin_contributions=controller.plugin_contributions, task_id=lambda: task,
                     environment_id=lambda: None, button=lambda title, cb, **kw: ui.button(title, on_click=cb))
                 await panel.collect()
                 workspace = controller._collection_workspaces[('step', step['step_id'], None)]
-                await workspace.recording.start({'provider_id': 'demo.page', 'request': {}}, include_view=False)
+                await workspace.recording.start({'provider_id': 'fixture.page', 'request': {}}, include_view=False)
                 recording_id = workspace.recording.recording_id
                 workspace.dialog.close()
                 await workspace.hide()
-                changed = app.repo.step(step['step_id'])
-                app.repo.save_step(task, {**changed, 'capabilities': []}, step_id=step['step_id'],
+                changed = app.repositories.steps.step(step['step_id'])
+                app.repositories.steps.save_step(task, {**changed, 'capabilities': []}, step_id=step['step_id'],
                                   expected_hash=changed['content_hash'])
                 await panel.collect()
                 self.assertTrue(workspace.dialog.value)
                 self.assertEqual(workspace.recording.recording_id, recording_id)
                 provider = next(el for el in workspace.dialog.descendants() if el._props.get('aria-label') == '插件上下文')
-                self.assertEqual(provider.value, 'demo.page')
+                self.assertEqual(provider.value, 'fixture.page')
                 self.assertFalse(provider.enabled)
                 self.assertTrue(any(getattr(el, 'text', '') == '停止并暂存' and el.visible
                                     for el in workspace.dialog.descendants()))
@@ -100,19 +100,19 @@ class RecordingDraftTests(unittest.TestCase):
         from nicegui.page import page
         from taskweave.application.service import Application
         from taskweave.desktop.controller import DesktopController
-        from taskweave.desktop.planning import PlanningPage
+        from taskweave.desktop.pages.planning import PlanningPage
         from taskweave.desktop.components.step_contexts import StepContextPanel
         from taskweave.desktop.state import PlanningPageState, ContextPageState
         async def scenario(app, first, replacement):
             controller=DesktopController(app)
             plan=app.dispatch('plan.create',{'name':'Reload recording'})
             plan=app.dispatch('plan.update',{'plan_id':plan['plan_id'],'expected_revision':plan['revision'],
-                'name':plan['name'],'plugin_ids':['demo']})
-            task=app.repo.create_task('Reload step')['task_id']
-            step=app.repo.save_step(task,{'name':'Observe','capabilities':['demo.echo']})
+                'name':plan['name'],'plugin_ids':['fixture']})
+            task=app.repositories.tasks.create_task('Reload step')['task_id']
+            step=app.repositories.steps.save_step(task,{'name':'Observe','capabilities':['fixture.echo']})
             planning=PlanningPage(controller,PlanningPageState(),lambda title,cb,**kw:ui.button(title,on_click=cb),
                 lambda:None,lambda *args,**kwargs:None,lambda *args:None)
-            async def save_editor(): return app.repo.step(step['step_id'])
+            async def save_editor(): return app.repositories.steps.step(step['step_id'])
             panel=StepContextPanel(controller,ContextPageState(),lambda:step['step_id'],None,None,None,None,
                 save_editor=save_editor,plugin_contributions=controller.plugin_contributions,
                 task_id=lambda:task,environment_id=lambda:None,
@@ -126,7 +126,7 @@ class RecordingDraftTests(unittest.TestCase):
                     old_hide=next(listener.handler for listener in old._event_listeners.values() if listener.type=='hide')
                     name=next(e for e in old.descendants() if e._props.get('label')=='上下文名称')
                     name.value='刷新前尚未关闭弹窗的中文草稿'
-                    await workspace.recording.start({'provider_id':'demo.page','request':{}},include_view=False)
+                    await workspace.recording.start({'provider_id':'fixture.page','request':{}},include_view=False)
                     recording_id=workspace.recording.recording_id
                 with replacement:
                     await open_dialog()
@@ -170,7 +170,7 @@ class RecordingDraftTests(unittest.TestCase):
         from nicegui.page import page
         from taskweave.application.service import Application
         from taskweave.desktop.controller import DesktopController
-        from taskweave.desktop.planning import PlanningPage
+        from taskweave.desktop.pages.planning import PlanningPage
         from taskweave.desktop.components.step_contexts import StepContextPanel
         from taskweave.desktop.state import PlanningPageState, ContextPageState
         from unittest.mock import patch
@@ -188,12 +188,12 @@ class RecordingDraftTests(unittest.TestCase):
                     if inspect.isawaitable(result): await result
                 plan=app.dispatch('plan.create',{'name':'Dialog recording'})
                 plan=app.dispatch('plan.update',{'plan_id':plan['plan_id'],'expected_revision':plan['revision'],
-                    'name':plan['name'],'plugin_ids':['demo']})
-                task=app.repo.create_task('Step recording')['task_id']
-                step=app.repo.save_step(task,{'name':'Observe','capabilities':['demo.echo']})
+                    'name':plan['name'],'plugin_ids':['fixture']})
+                task=app.repositories.tasks.create_task('Step recording')['task_id']
+                step=app.repositories.steps.save_step(task,{'name':'Observe','capabilities':['fixture.echo']})
                 planning=PlanningPage(controller,PlanningPageState(),lambda title,cb,**kw:ui.button(title,on_click=cb),
                     lambda:None,lambda *args,**kwargs:None,lambda *args:None)
-                async def save_editor(): return app.repo.step(step['step_id'])
+                async def save_editor(): return app.repositories.steps.step(step['step_id'])
                 state=ContextPageState()
                 panel=StepContextPanel(controller,state,lambda:step['step_id'],None,None,None,None,
                     save_editor=save_editor,plugin_contributions=controller.plugin_contributions,

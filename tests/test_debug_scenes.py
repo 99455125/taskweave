@@ -6,7 +6,7 @@ import unittest
 from taskweave.application.service import Application
 from taskweave.core.validation import TaskError
 from taskweave.desktop.controller import DesktopController
-from taskweave.infrastructure.storage import uid
+from taskweave.infrastructure.sqlite_storage import uid
 
 
 class DebugScenes(unittest.TestCase):
@@ -20,8 +20,8 @@ class DebugScenes(unittest.TestCase):
 
     def step(self, name):
         task = self.app.tasks.create(name)['task_id']
-        return self.app.steps.save(task, {'name': name, 'capabilities': ['demo.counter'],
-            'step_content': 'async def run(ctx, inputs):\n    return ctx.result(data=await ctx.call("demo.counter", inputs))'})
+        return self.app.steps.save(task, {'name': name, 'capabilities': ['fixture.counter'],
+            'step_content': 'async def run(ctx, inputs):\n    return ctx.result(data=await ctx.call("fixture.counter", inputs))'})
 
     def trial(self, step, **options):
         run = self.app.dispatch('step.trial', {'step_id': step['step_id'], 'inputs': {}, 'command_id': uid(), **options})
@@ -45,13 +45,23 @@ class DebugScenes(unittest.TestCase):
         request = self.app.runs.runs.private_run_request(reused['run_id'])
         self.assertEqual(request['debug_scene']['run_id'], original['run_id'])
 
+    def test_task_cleanup_preserves_a_borrowed_scene_owned_by_another_task(self):
+        a, b = self.step('Owner'), self.step('Borrower')
+        original = self.trial(a)
+        scene = self.scene(b)
+        options = {'session_run_id': scene['run_id'], 'expected_session_id': scene['session_id']}
+        self.trial(b, **options)
+        self.assertEqual(self.app.tasks.clear_runs(b['task_id'])['deleted_runs'], 1)
+        self.assertEqual(self.app.runs.output(original['run_id'], a['step_id']), {'count': 1})
+        reused = self.trial(b, **options)
+        self.assertEqual(self.app.runs.output(reused['run_id'], b['step_id']), {'count': 3})
+
     def test_reused_formal_scene_can_continue_original_run(self):
         first = self.step('A')
-        second = self.app.steps.save(first['task_id'], {'name': 'second', 'capabilities': ['demo.counter'],
+        second = self.app.steps.save(first['task_id'], {'name': 'second', 'capabilities': ['fixture.counter'],
             'step_content': first['step_content']})
         self.app.steps.confirm_manual(first['step_id'], first['content_hash'])
         self.app.steps.confirm_manual(second['step_id'], second['content_hash'])
-        self.app.tasks.confirm_flow(first['task_id'], self.app.tasks.definition_hash(first['task_id']))
         source = self.app.runs.create(first['task_id'])
         self.app.coordinator.start(source['run_id'], uid(), mode='NEXT')
         self.assertEqual(self.app.coordinator.wait(source['run_id'])['status'], 'PAUSED')
@@ -66,10 +76,10 @@ class DebugScenes(unittest.TestCase):
         a, b = self.step('A'), self.step('B')
         controlled = {'version': 2, 'root': {'id': 'root', 'kind': 'sequence', 'children': [
             {'id': b['step_id'], 'kind': 'action', 'step_id': b['step_id']},
-            {'id': 'gate', 'kind': 'if', 'parallel': False, 'cases': [
-                {'id': 'yes', 'condition': {'op': 'eq', 'left': {'literal': True}, 'right': {'literal': True}},
+            {'id': 'gate', 'kind': 'if', 'name': '条件分支', 'parallel': False, 'cases': [
+                {'id': 'yes', 'name': '分支 1', 'condition': {'op': 'eq', 'left': {'literal': True}, 'right': {'literal': True}},
                  'body': {'id': 'yes-body', 'kind': 'sequence', 'children': []}}],
-             'default': {'id': 'no', 'body': {'id': 'no-body', 'kind': 'sequence', 'children': []}}}]}}
+             'default': {'id': 'no', 'name': '否则', 'body': {'id': 'no-body', 'kind': 'sequence', 'children': []}}}]}}
         self.app.tasks.save_flow(b['task_id'], controlled, self.app.tasks.definition_hash(b['task_id']))
         self.trial(a)
         scene = self.scene(b)
@@ -87,6 +97,12 @@ class DebugScenes(unittest.TestCase):
         third = self.trial(step, session_run_id=scene['run_id'], expected_session_id=scene['session_id'])
         self.assertEqual(self.app.runs.output(third['run_id'], step['step_id']), {'count': 2})
         self.assertEqual(self.app.runs.output(first['run_id'], step['step_id']), {'count': 1})
+
+    def test_explicit_trial_scene_notifies_waiting_executors_when_finished(self):
+        changes = []
+        self.addCleanup(self.app.run_changes.subscribe(changes.append))
+        run = self.trial(self.step('new scene'), new_session=True)
+        self.assertIn(('capacity', run['run_id']), set().union(*changes))
 
     def test_invalid_scene_options_are_rejected_before_creating_runs(self):
         step = self.step('A')
@@ -132,11 +148,11 @@ class DebugScenes(unittest.TestCase):
             'step_content': 'async def run(ctx, inputs):\n    return ctx.result(data=inputs)'})
         flow = {'version': 2, 'root': {'id': 'root', 'kind': 'sequence', 'children': [
             {'id': first['step_id'], 'kind': 'action', 'step_id': first['step_id']},
-            {'id': 'choice', 'kind': 'if', 'parallel': False, 'cases': [
-                {'id': 'yes', 'condition': {'op': 'eq', 'left': {'literal': True}, 'right': {'literal': True}},
+            {'id': 'choice', 'kind': 'if', 'name': '条件分支', 'parallel': False, 'cases': [
+                {'id': 'yes', 'name': '分支 1', 'condition': {'op': 'eq', 'left': {'literal': True}, 'right': {'literal': True}},
                  'body': {'id': 'yes-body', 'kind': 'sequence', 'children': [
                     {'id': second['step_id'], 'kind': 'action', 'step_id': second['step_id']}]}}],
-             'default': {'id': 'no', 'body': {'id': 'no-body', 'kind': 'sequence', 'children': []}}}]}}
+             'default': {'id': 'no', 'name': '否则', 'body': {'id': 'no-body', 'kind': 'sequence', 'children': []}}}]}}
         self.app.tasks.save_flow(first['task_id'], flow, self.app.tasks.definition_hash(first['task_id']))
         run = self.app.steps.trial_flow(second['step_id'], {}, uid(), start_step_id=first['step_id'])
         self.assertEqual(self.app.coordinator.wait(run['run_id'])['status'], 'SUCCEEDED')
@@ -146,6 +162,93 @@ class DebugScenes(unittest.TestCase):
         self.assertEqual(error.exception.code, 'FLOW_INSTANCE_REQUIRED')
         self.assertEqual(len(self.app.runs.list()), before)
 
+    def test_dependency_outputs_follow_scene_chain_across_single_step_runs(self):
+        first = self.step('chain')
+        first = self.app.steps.save(first['task_id'], {'name': 'first',
+            'step_content': 'async def run(ctx, inputs):\n    return ctx.result(data=inputs)'}, first['step_id'], first['content_hash'])
+        second = self.app.steps.save(first['task_id'], {'name': 'second',
+            'step_content': first['step_content']})
+        target = self.app.steps.save(first['task_id'], {'name': 'target',
+            'step_content': first['step_content'], 'bindings': {
+                'a': {'ref': {'source': 'step', 'step_id': first['step_id'], 'pointer': '/value'}},
+                'b': {'ref': {'source': 'step', 'step_id': second['step_id'], 'pointer': '/value'}}}})
+        def run(step, value, **scene):
+            result = self.app.steps.trial(step['step_id'], {'value': value}, uid(), **scene)
+            self.assertEqual(self.app.coordinator.wait(result['run_id'])['status'], 'SUCCEEDED')
+            return result
+        run(first, 'chain-a', new_session=True)
+        scene = self.scene(second)
+        run(second, 'chain-b', session_run_id=scene['run_id'], expected_session_id=scene['session_id'])
+        chain = self.scene(target)
+        # A newer unrelated scene must never replace the current chain's first output.
+        run(first, 'unrelated', new_session=True)
+        result = asyncio.run(DesktopController(self.app).trial(target, {}, scene={
+            'run_id': chain['run_id'], 'session_id': chain['session_id']}))
+        self.assertEqual(self.app.coordinator.wait(result['run_id'])['status'], 'SUCCEEDED')
+        self.assertEqual(self.app.runs.output(result['run_id'], target['step_id']),
+                         {'a': 'chain-a', 'b': 'chain-b'})
+
+    def test_ambiguous_history_does_not_silently_choose_latest(self):
+        first = self.step('ambiguous')
+        self.trial(first, new_session=True)
+        self.trial(first, new_session=True)
+        target = self.app.steps.save(first['task_id'], {'name': 'consumer',
+            'step_content': 'async def run(ctx, inputs):\n    return ctx.result(data=inputs)',
+            'bindings': {'x': {'ref': {'source': 'step', 'step_id': first['step_id'], 'pointer': '/count'}}}})
+        before = len(self.app.runs.list())
+        with self.assertRaises(TaskError) as error:
+            asyncio.run(DesktopController(self.app).trial(target, {}, scene={}))
+        self.assertEqual(error.exception.code, 'INPUT_SOURCE_AMBIGUOUS')
+        self.assertEqual(len(self.app.runs.list()), before)
+
+    def test_missing_chain_dependency_names_step_and_does_not_use_other_scene(self):
+        first = self.step('missing producer')
+        self.trial(first, new_session=True)
+        second = self.app.steps.save(first['task_id'], {'name': 'unrelated scene',
+            'step_content': first['step_content'], 'capabilities': first['capabilities']})
+        self.trial(second, new_session=True)
+        scene = self.scene(second)
+        target = self.app.steps.save(first['task_id'], {'name': 'consumer',
+            'step_content': 'async def run(ctx, inputs):\n    return ctx.result(data=inputs)',
+            'bindings': {'x': {'ref': {'source': 'step', 'step_id': first['step_id'], 'pointer': '/count'}}}})
+        before = len(self.app.runs.list())
+        with self.assertRaises(TaskError) as error:
+            asyncio.run(DesktopController(self.app).trial(target, {}, scene=scene))
+        self.assertEqual(error.exception.code, 'INPUT_MISSING')
+        self.assertIn('missing producer', str(error.exception))
+        self.assertEqual(len(self.app.runs.list()), before)
+        # An explicit false value overrides the dependency without requesting a source.
+        result = asyncio.run(DesktopController(self.app).trial(target, {'x': False}, scene=scene))
+        self.assertEqual(self.app.coordinator.wait(result['run_id'])['status'], 'SUCCEEDED')
+        self.assertEqual(self.app.runs.output(result['run_id'], target['step_id']), {'x': False})
+
+    def test_unique_history_is_automatic_but_edited_producer_is_not_reused(self):
+        first = self.step('producer')
+        self.trial(first, new_session=True)
+        target = self.app.steps.save(first['task_id'], {'name': 'consumer',
+            'step_content': 'async def run(ctx, inputs):\n    return ctx.result(data=inputs)',
+            'bindings': {'x': {'ref': {'source': 'step', 'step_id': first['step_id'], 'pointer': '/count'}}}})
+        result = asyncio.run(DesktopController(self.app).trial(target, {}, scene={}))
+        self.assertEqual(self.app.coordinator.wait(result['run_id'])['status'], 'SUCCEEDED')
+        self.assertEqual(self.app.runs.output(result['run_id'], target['step_id']), {'x': 1})
+        self.app.steps.save(first['task_id'], {**first, 'step_content': first['step_content'] + '\n'},
+                            first['step_id'], first['content_hash'])
+        with self.assertRaises(TaskError) as error:
+            asyncio.run(DesktopController(self.app).trial(target, {}, scene={}))
+        self.assertEqual(error.exception.code, 'INPUT_MISSING')
+
+    def test_missing_named_output_is_not_an_automatic_source(self):
+        first = self.step('named-output producer')
+        self.trial(first, new_session=True)
+        target = self.app.steps.save(first['task_id'], {'name': 'consumer',
+            'step_content': 'async def run(ctx, inputs):\n    return ctx.result(data=inputs)',
+            'bindings': {'x': {'ref': {'source': 'step', 'step_id': first['step_id'],
+                                     'output': 'absent', 'pointer': ''}}}})
+        with self.assertRaises(TaskError) as error:
+            asyncio.run(DesktopController(self.app).trial(target, {}, scene={}))
+        self.assertEqual(error.exception.code, 'INPUT_MISSING')
+        self.assertIn('named-output producer', str(error.exception))
+
     def test_explicit_result_source_never_falls_back_to_recent_run(self):
         a = self.step('A')
         source = self.trial(a)
@@ -154,12 +257,12 @@ class DebugScenes(unittest.TestCase):
             'bindings': {'selected': {'ref': {'source': 'step', 'step_id': a['step_id'], 'pointer': '/count'}}},
             'step_content': 'async def run(ctx, inputs):\n    return ctx.result(data=inputs)'})
         async def execute():
-            return await DesktopController(self.app).trial(b, {}, source_run_id=source['run_id'])
+            return await DesktopController(self.app).trial(b, {}, result_sources={a['step_id']: {'run_id': source['run_id'], 'execution_path': self.app.runs.get(source['run_id'])['attempts'][0]['execution_path']}})
         selected = asyncio.run(execute())
         self.app.coordinator.wait(selected['run_id'])
         self.assertEqual(self.app.runs.output(selected['run_id'], b['step_id'])['selected'], 1)
         with self.assertRaises(TaskError):
-            asyncio.run(DesktopController(self.app).trial(b, {}, source_run_id=selected['run_id']))
+            asyncio.run(DesktopController(self.app).trial(b, {}, result_sources={a['step_id']: {'run_id': selected['run_id'], 'execution_path': None}}))
 
 
 from tests.test_flow_parallel import ParallelFixture
@@ -174,8 +277,8 @@ class BranchScenes(ParallelFixture):
         self.app.coordinator.start(source['run_id'], uid(), mode='NEXT')
         self.app.coordinator.wait(source['run_id'])
         b_task = self.task()
-        b = self.app.steps.save(b_task, {'name': 'borrow', 'capabilities': ['demo.timed'],
-            'step_content': 'async def run(ctx, inputs):\n    return ctx.result(data=await ctx.call("demo.timed", inputs))'})
+        b = self.app.steps.save(b_task, {'name': 'borrow', 'capabilities': ['fixture.timed'],
+            'step_content': 'async def run(ctx, inputs):\n    return ctx.result(data=await ctx.call("fixture.timed", inputs))'})
         scene = self.app.steps.trial_sessions(b['step_id'])[0]
         reused = self.app.steps.trial(b['step_id'], {'seconds': .5}, uid(),
             session_run_id=scene['run_id'], expected_session_id=scene['session_id'])

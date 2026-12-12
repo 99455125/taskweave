@@ -79,6 +79,8 @@ class PlanningPage(PlanningCollectionView, PlanningGenerationView, Page):
         self.render_result = render_result
         self.page_identity = page_identity or (lambda: ("planning", 0))
         self._render_plan_list = None
+        self._refresh_local_view = None
+        self._detail_identity = None
         self._refresh_organization_controls = None
         self._refresh_generation_history = None
         self._refresh_candidate_summary = None
@@ -131,28 +133,45 @@ class PlanningPage(PlanningCollectionView, PlanningGenerationView, Page):
                 category_filter = ui.select(filter_options, value=filter_state.category, label="分类筛选").classes("w-full")
                 plan_list = ui.column().classes("w-full gap-2")
 
+                plan_rows = {}
+                with plan_list:
+                    empty = ui.label().classes("text-sm text-gray-500 px-2 py-3")
+
                 def render_plan_list():
+                    if plan_list.is_deleted:
+                        return
+                    for plan in plans:
+                        plan.update(self._organization.get(plan['plan_id'], {}))
                     visible = filter_plans(plans, self.state.search, favorite=filter_state.favorite,
                                            category_id=filter_state.category_id)
-                    plan_list.clear()
-                    with plan_list:
-                        if not plans:
-                            ui.label("暂无规划").classes("text-gray-500 px-2 py-3")
-                            return
-                        if not visible:
-                            with ui.column().classes("w-full items-center gap-1 py-6"):
-                                ui.icon("search_off", size="2rem").classes("text-gray-400")
-                                ui.label("没有找到匹配规划").classes("text-sm text-gray-500")
-                            return
-                        for plan in visible:
-                            selected = plan["plan_id"] == self.state.plan_id
-                            card = ui.element("div").classes("tw-plan-list-card w-full" + (" tw-selected" if selected else "")).props("role=button tabindex=0")
-                            card.on("click", lambda _event, p=plan: self.open(p["plan_id"]))
-                            card.on("keydown.enter", lambda _event, p=plan: self.open(p["plan_id"]))
-                            card.on("keydown.space", lambda _event, p=plan: self.open(p["plan_id"]))
-                            with card:
-                                ui.label(plan["name"]).classes("tw-plan-list-name").tooltip(plan["name"])
-                                ui.label(f"{category_options.get(plan.get('category_id') or '', '未分类')} · r{plan['revision']} · {short_updated_at(plan.get('updated_at') or plan.get('created_at'))}").classes("tw-home-task-meta")
+                    visible_ids = {plan['plan_id'] for plan in visible}
+                    ids = {plan['plan_id'] for plan in plans}
+                    for plan_id in list(plan_rows):
+                        if plan_id not in ids:
+                            plan_rows.pop(plan_id)[0].delete()
+                    empty.text = "暂无规划" if not plans else "没有找到匹配规划"
+                    empty.set_visibility(not visible)
+                    for index, plan in enumerate(plans):
+                        plan_id = plan['plan_id']
+                        if plan_id not in plan_rows:
+                            with plan_list:
+                                card = ui.element("div").classes("tw-plan-list-card w-full").props("role=button tabindex=0")
+                                card.on("click", lambda _event, key=plan_id: self.open(key))
+                                card.on("keydown.enter", lambda _event, key=plan_id: self.open(key))
+                                card.on("keydown.space", lambda _event, key=plan_id: self.open(key))
+                                with card:
+                                    name = ui.label().classes("tw-plan-list-name")
+                                    tooltip = ui.tooltip()
+                                    metadata = ui.label().classes("tw-home-task-meta")
+                                plan_rows[plan_id] = card, name, tooltip, metadata
+                        card, name, tooltip, metadata = plan_rows[plan_id]
+                        card.classes(add="tw-selected" if plan_id == self.state.plan_id else '',
+                                     remove="tw-selected" if plan_id != self.state.plan_id else '')
+                        card.set_visibility(plan_id in visible_ids)
+                        name.text = tooltip.text = plan['name']
+                        metadata.text = f"{category_options.get(plan.get('category_id') or '', '未分类')} · r{plan['revision']} · {short_updated_at(plan.get('updated_at') or plan.get('created_at'))}"
+                        if plan_list.default_slot.children.index(card) != index + 1:
+                            card.move(plan_list, index + 1)
 
                 def search_changed(event):
                     self.state.search = event.value or ""
@@ -187,12 +206,22 @@ class PlanningPage(PlanningCollectionView, PlanningGenerationView, Page):
                         )
 
                 self._refresh_organization_controls = refresh_organization_controls
-            with ui.column().classes("tw-content grow min-w-0"):
+            detail = ui.column().classes("tw-content grow min-w-0")
+
+        async def render_selected_plan():
+            selected_identity = self._planning_identity()
+            selected_plan = (await self.controller.call("plan.get", plan_id=selected_identity[0])) if selected_identity[0] else None
+            if not self._identity_is_current(selected_identity) or detail.is_deleted:
+                return
+            detail.clear()
+            self._detail_identity = selected_identity
+            self.state.save_callback = None
+            self._header_category_select = None
+            self._header_favorite_button = None
+            with detail:
                 if not self.state.plan_id:
                     ui.label("选择或新建规划").classes("text-gray-500")
                 else:
-                    selected_plan = await self.controller.call("plan.get", plan_id=self.state.plan_id)
-                    selected_identity = self._planning_identity()
                     with ui.row().classes("tw-detail-header w-full justify-between items-start gap-4 flex-wrap"):
                         with ui.column().classes("min-w-0 grow gap-1"):
                             with ui.row().classes("items-center gap-2"):
@@ -244,10 +273,31 @@ class PlanningPage(PlanningCollectionView, PlanningGenerationView, Page):
 
                     await self.editor(selected_plan, on_saved=reflect_saved_plan)
 
-    async def _save_legacy_callback(self):
-        """Retain the externally supplied save hook before an editor is mounted."""
+        async def refresh_local_view(*, refresh_list=False):
+            identity = self._planning_identity()
+            if refresh_list:
+                latest = await self.controller.call("plan.list")
+                if not self._identity_is_current(identity) or plan_list.is_deleted:
+                    return
+                plans[:] = latest
+                self._sync_plan_organizations(plans)
+            render_plan_list()
+            await render_selected_plan()
+
+        self._refresh_local_view = refresh_local_view
+        await render_selected_plan()
+
+    async def _refresh_after_selection(self, *, refresh_list=False):
+        self.state.save_callback = None
+        if self._refresh_local_view:
+            await self._refresh_local_view(refresh_list=refresh_list)
+        else:
+            await self.repaint()
+
+    async def _save_mounted_editor(self):
+        """Save through the mounted view so its directory metadata stays current."""
         identity = self._planning_identity()
-        if self.interaction.editor_session is None and self.state.save_callback:
+        if self.state.save_callback:
             await self.state.save_callback()
         return self._identity_is_current(identity)
 
@@ -295,14 +345,14 @@ class PlanningPage(PlanningCollectionView, PlanningGenerationView, Page):
             await self._refresh_organization_controls()
 
     async def copy_plan(self, plan):
-        if self.state.plan_id == plan['plan_id'] and not await self._save_legacy_callback():
+        if self.state.plan_id == plan['plan_id'] and not await self._save_mounted_editor():
             return
         copied = await self.interaction.copy_plan(plan)
         if copied and self.state.plan_id == copied['plan_id']:
-            await self.repaint()
+            await self._refresh_after_selection(refresh_list=True)
 
     async def delete_plan(self, plans, plan):
-        if self.state.plan_id == plan['plan_id'] and not await self._save_legacy_callback():
+        if self.state.plan_id == plan['plan_id'] and not await self._save_mounted_editor():
             return
         deletion = await self.interaction.prepare_delete(plans, plan)
         if deletion is None:
@@ -317,19 +367,21 @@ class PlanningPage(PlanningCollectionView, PlanningGenerationView, Page):
         self._planning_identity()
         if await self.interaction.delete_plan(deletion, approved=approved):
             self.state.save_callback = None
-            await self.repaint()
+            await self._refresh_after_selection(refresh_list=True)
 
     async def create(self):
-        if not await self._save_legacy_callback():
+        if not await self._save_mounted_editor():
             return
         plan = await self.interaction.create()
         if plan and self.state.plan_id == plan['plan_id']:
-            await self.repaint()
+            await self._refresh_after_selection(refresh_list=True)
 
     async def open(self, plan_id):
-        if not await self._save_legacy_callback() or not await self.interaction.open(plan_id):
+        if plan_id == self.state.plan_id and self._detail_identity == self._planning_identity():
+            return True
+        if not await self._save_mounted_editor() or not await self.interaction.open(plan_id):
             return False
-        await self.repaint()
+        await self._refresh_after_selection()
         return True
 
     async def editor(self, plan, *, on_saved=None):

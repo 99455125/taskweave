@@ -4,7 +4,7 @@ import json
 
 from nicegui import ui
 
-from taskweave.core.validation import TaskError
+from taskweave.core.validation import TaskError, automatic_inputs
 from taskweave.desktop.forms import ValueForm
 from taskweave.presentation.debug import TrialInputDraft
 
@@ -84,8 +84,12 @@ def _watch_input_scope(form, scope):
 
 
 def _render_scope_values(form, scope):
-    for name, (_kind, control) in form.controls.items():
-        control.value = scope.raw.get(name)
+    scope.rendering = True
+    try:
+        for name, (_kind, control) in form.controls.items():
+            control.value = scope.raw.get(name)
+    finally:
+        scope.rendering = False
 
 
 class TrialInputPanel:
@@ -106,6 +110,17 @@ class TrialInputPanel:
         draft = TrialInputDraft()
         task_edits, step_edits = draft.task.edits, draft.step.edits
         render_sequence = 0
+        change_handlers = []
+
+        async def notify_change(_event=None):
+            for handler in change_handlers:
+                await handler()
+
+        def watch_changes():
+            if change_handlers:
+                for value_form in (form, step_form):
+                    for _, control in value_form.controls.values():
+                        control.on_value_change(notify_change)
 
         async def render_environment(selected, sequence):
             nonlocal form, step_form
@@ -143,7 +158,8 @@ class TrialInputPanel:
                     editable = {key: spec for key, spec in properties.items() if key not in current_step["bindings"]}
                     step_schema = {**current_step["input_schema"], "properties": editable, "required": [key for key in current_step["input_schema"].get("required", []) if key in editable]}
                     step_defaults = {key: spec["default"] for key, spec in editable.items() if "default" in spec}
-                    step_base = {**task_values, **step_defaults}
+                    step_base = automatic_inputs(step_schema, env, task_defaults,
+                                                 task_overrides={name: draft.task.raw[name] for name in draft.task.edits if name in draft.task.raw})
                     step_form = ValueForm(step_schema, step_base)
                     draft.step.configure(step_schema, step_base)
                     _render_scope_values(step_form, draft.step)
@@ -154,7 +170,8 @@ class TrialInputPanel:
 
                     def update_step_defaults(_):
                         try:
-                            draft.step.update_defaults({**env, **defaults, **draft.task.values()})
+                            draft.step.update_defaults(automatic_inputs(step_schema, env, task_defaults,
+                                task_overrides=draft.task.explicit_values()))
                             _render_scope_values(step_form, draft.step)
                         except TaskError:
                             return  # Incomplete JSON is a draft until submit.
@@ -189,7 +206,9 @@ class TrialInputPanel:
                                 except TaskError:
                                     source = f"前序结果 · {previous}（暂无可用结果）"
                         ui.label(f"{key} = {self.format_value(value)} · {source}").classes("tw-code w-full").style("max-height: 10rem; overflow: auto")
+            watch_changes()
             draft.set_environment(selected)
+            await notify_change()
             return form
 
         stored_inputs = await self.controller.execution_inputs(run["run_id"]) if run else None
@@ -205,6 +224,11 @@ class TrialInputPanel:
 
         class TrialInputs:
             input_draft = draft
+
+            def on_change(_, handler):
+                change_handlers.append(handler)
+                if len(change_handlers) == 1:
+                    watch_changes()
 
             async def replace(_, selected, task_values, step_values):
                 nonlocal render_sequence

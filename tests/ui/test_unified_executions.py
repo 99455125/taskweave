@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock
 from nicegui import ui
 from nicegui.client import Client
 from nicegui.page import page
+from taskweave.core.sequence_flow import linear_flow
 from taskweave.desktop.components.execution_details import ExecutionDetails
 from taskweave.desktop.pages.executions import ExecutionsPage
 from taskweave.desktop.pages.sequences import SequencesPage
@@ -62,7 +63,12 @@ class UnifiedExecutionsTests(unittest.TestCase):
         combo = {'sequence_run_id': 'combo-run', 'sequence_id': 'definition',
                  'status': 'BLOCKED', 'created_at': '2026-10-29', 'error_code': 'CHILD_FAILED',
                  'current_node_id': 'node', 'current_execution_path': '/root/node', 'stop_intent': None,
-                 'snapshot': {'name': '组合A', 'nodes': [], 'mode': 'EXECUTION'},
+                 'snapshot': {'name': '组合A', 'mode': 'EXECUTION',
+                              'nodes': [{'node_id': key, 'task_id': 't'} for key in ('node', 'later')],
+                              'flow': {'version': 2, 'root': {'id': 'root', 'kind': 'sequence',
+                                  'children': [{'id': key, 'kind': 'action', 'step_id': key}
+                                               for key in ('node', 'later')]}}},
+                 'flow_instances': [], 'flow_cursor_json': None,
                  'nodes': [{'position': 0, 'task_id': 't', 'node_id': 'node', 'run_id': 'child',
                             'execution_path': '/root/node', 'status': 'BLOCKED'}]}
         async def call(operation, **params):
@@ -71,7 +77,7 @@ class UnifiedExecutionsTests(unittest.TestCase):
                     'sequence.list': [{'sequence_id': 'definition', 'name': '组合A'}],
                     'run.list': [{'run_id': 'child', 'task_id': 't', 'mode': 'EXECUTION',
                                   'status': 'FAILED', 'sequence_run_id': 'combo-run'}],
-                    'sequence.run.list': [combo], 'environment.list': []}[operation]
+                    'sequence.run.list': [combo], 'sequence.run.get': combo, 'environment.list': []}[operation]
         async def scenario():
             with client:
                 state = ExecutionPageState()
@@ -81,7 +87,8 @@ class UnifiedExecutionsTests(unittest.TestCase):
                 async def render_runs():
                     state.execution_rows = ui.column()
                     await details.render_rows()
-                screen = ExecutionsPage(SimpleNamespace(call=call), state, button, render_runs)
+                screen = ExecutionsPage(SimpleNamespace(call=call), state, button, render_runs,
+                                        refresh_runs=details.refresh)
                 await screen.render()
                 rows = list(state.execution_list_area.descendants())
                 self.assertIn('组合A', [item.text for item in rows if isinstance(item, ui.button)])
@@ -89,6 +96,12 @@ class UnifiedExecutionsTests(unittest.TestCase):
                 main = list(state.execution_rows.descendants())
                 labels = [getattr(item, 'text', '') for item in main]
                 self.assertTrue(any('子任务' in label for label in labels))
+                self.assertIn('任务进度', labels)
+                cards = {item.props['data-node-id']: item for item in main if 'tw-run-flow-node' in item.classes}
+                self.assertEqual(set(cards), {'node', 'later'})
+                self.assertIn('is-path-taken', cards['node'].classes)
+                self.assertIn('is-path-pending', cards['later'].classes)
+                self.assertEqual(cards['later'].props.get('draggable'), None)
                 self.assertIn('重试步骤', labels)
                 self.assertIn('删除执行', labels)
                 self.assertFalse(any(op == 'run.get' for op, _ in calls))
@@ -105,12 +118,15 @@ class UnifiedExecutionsTests(unittest.TestCase):
         async def scenario():
             with client:
                 async def call(operation, **params):
+                    if operation == 'sequence.run.list':
+                        self.assertEqual(params, {'sequence_id': 'saved', 'summaries': True})
+                        return []
                     self.assertEqual(operation, 'sequence.trial')
                     return {'sequence_run_id': 'debug-run'}
                 editor = SequencesPage(SimpleNamespace(call=call),
                     lambda title, cb, **kw: ui.button(title, on_click=cb), AsyncMock(), identity=lambda: 'sequences')
                 editor.draft.load({'sequence_id': 'saved', 'revision': 1, 'name': '组合',
-                                   'description': '', 'input_schema': {}, 'nodes': []})
+                                   'description': '', 'input_schema': {}, 'nodes': [], 'flow': linear_flow([])})
                 await editor._render_editor()
                 labels = [getattr(item, 'text', '') for item in client.elements.values()]
                 self.assertIn('调试组合', labels)

@@ -1,8 +1,4 @@
-"""Compatibility Store facade and worker-side result persistence.
-
-New repository compositions use SQLiteStorage from sqlite_storage directly.
-The Store methods and shared connection helpers remain available here.
-"""
+"""Worker-side result persistence and plugin table validation."""
 
 import json
 import os
@@ -11,91 +7,7 @@ import re
 import shutil
 
 from taskweave.core.validation import TaskError, dumps, valid_id
-from taskweave.infrastructure.sqlite_storage import (
-    SQLiteStorage, SQLiteUnitOfWork,
-    connect, initialize, default_home, workspace_location_file, uid, now,
-)
-
-
-class Store(SQLiteStorage):
-    """Retain legacy domain accessors by delegating to their owning repositories."""
-
-    def _repository_adapter(self, name):
-        attributes = {
-            "tasks": "tasks",
-            "steps": "step_repository",
-            "environments": "environment_repository",
-            "runs": "run_repository",
-            "results": "result_repository",
-            "step_contexts": "context_repository",
-        }
-        attribute = attributes[name]
-        existing = getattr(self, attribute, None)
-        if existing is not None:
-            return existing
-        adapters = getattr(self, "_storage_adapters", None)
-        if adapters is None:
-            from taskweave.infrastructure.repositories import build_sqlite_repositories
-
-            repositories = build_sqlite_repositories(self)
-            adapters = {
-                "tasks": repositories.tasks,
-                "steps": repositories.steps,
-                "environments": repositories.environments,
-                "runs": repositories.runs,
-                "results": repositories.results,
-                "step_contexts": repositories.step_contexts,
-            }
-            self._storage_adapters = adapters
-        return adapters[name]
-
-    def task(self, task_id):
-        return self._repository_adapter("tasks").task(task_id)
-
-    def steps(self, task_id):
-        return self._repository_adapter("steps").steps(task_id)
-
-    def step(self, step_id):
-        return self._repository_adapter("steps").step(step_id)
-
-    @staticmethod
-    def decode_step(row):
-        from taskweave.infrastructure.repositories.steps import StepRepository
-
-        return StepRepository.decode_step(row)
-
-    def run(self, run_id):
-        return self._repository_adapter("runs").run(run_id)
-
-    def definition_hash(self, task_id):
-        return self._repository_adapter("tasks").definition_hash(task_id)
-
-    @staticmethod
-    def assert_unlocked(db, task_id, allow_idle_trial=False):
-        from taskweave.infrastructure.repositories.tasks import TaskRepository
-
-        return TaskRepository.assert_unlocked(db, task_id, allow_idle_trial)
-
-    def event(self, run_id, kind, payload, attempt_id=None, event_id=None):
-        return self._repository_adapter("runs").event(run_id, kind, payload, attempt_id, event_id)
-
-    def environment(self, environment_id):
-        return self._repository_adapter("environments").environment(environment_id)
-
-    def read_output(self, run_id, step_id, output="data", registry=None):
-        return self._repository_adapter("results").read_output(run_id, step_id, output, registry)
-
-    def receipt(self, attempt):
-        return self._repository_adapter("results").receipt(attempt)
-
-    def register_refs(self, attempt_id, refs):
-        return self._repository_adapter("runs").register_refs(attempt_id, refs)
-
-    def finish_attempt(self, attempt_id, refs):
-        return self._repository_adapter("runs").finish_attempt(attempt_id, refs)
-
-    def recover(self):
-        return self._repository_adapter("runs").recover()
+from taskweave.infrastructure.sqlite_storage import connect, initialize, now, uid
 
 
 class Results:
@@ -183,7 +95,8 @@ class Results:
                         / request.name
                     )
                     dest.parent.mkdir(parents=True, exist_ok=True)
-                    with source.open("rb") as stream:
+                    # Windows fsync requires a writable file descriptor.
+                    with source.open("r+b") as stream:
                         os.fsync(stream.fileno())
                     source.replace(dest)
                     ref = self._ref(

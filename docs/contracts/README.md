@@ -1,6 +1,6 @@
 # 契约索引
 
-契约描述当前跨层和跨包约定。类型用于表达协作，运行时仍由校验器、应用用例和注册器验证；修改前核对真实消费者与兼容入口。
+契约描述当前跨层和跨包约定。类型用于表达协作，运行时仍由校验器、应用用例和注册器验证；修改前核对真实消费者和入口。
 
 | 契约 | 主要内容 | 权威源码 |
 | --- | --- | --- |
@@ -11,4 +11,4 @@
 | [结果与展示](results.md) | StepResult、handler、引用、views及持久化 | core/ports.py、core/result_views.py、infrastructure/storage.py |
 | [配置与工作空间](configuration.md) | 插件/模型/环境、秘密引用与路径 | application/settings.py、ai_requests.py、infrastructure/sqlite_storage.py |
 
-源码路径以src/taskweave/为基准。返回JSON中的插件扩展字段保留开放性；不要为消除开放字段而复制插件Schema。旧公开导出与正常规范模块的关系见[架构](../architecture.md)。
+源码路径以src/taskweave/为基准。返回JSON中的插件扩展字段保留开放性；不要为消除开放字段而复制插件Schema。各层入口见[架构](../architecture.md)。

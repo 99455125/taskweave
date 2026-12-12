@@ -126,7 +126,7 @@ class ModuleSelectionTests(unittest.TestCase):
     def test_sql_package_resource_selects_shared_storage(self):
         result = select_changed(["src/taskweave/infrastructure/sql/control.sql"], self.module_map, ROOT)
         self.assertIn("shared.storage", result["modules"])
-        self.assertIn("tests.test_control_db_migration", result["targets"])
+        self.assertIn("tests.test_sqlite_schema", result["targets"])
 
     def test_playwright_browser_launch_tests_are_opt_in(self):
         quick = select_modules(["plugins.playwright"], self.module_map)

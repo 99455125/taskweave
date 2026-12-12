@@ -13,11 +13,12 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 PLUGINS = {
     'playwright': 'taskweave_playwright', 'ocr': 'taskweave_ocr',
-    'tidb': 'taskweave_tidb', 'utility': 'taskweave_utility',
+    'tidb': 'taskweave_tidb', 'redis': 'taskweave_redis', 'utility': 'taskweave_utility',
     'file': 'taskweave_file', 'pdf': 'taskweave_pdf', 'process': 'taskweave_process', 'ssh': 'taskweave_ssh',
     'dataset': 'taskweave_dataset', 'excel': 'taskweave_excel',
-    'baota_dashboard': 'taskweave_baota_dashboard', 'nacos': 'taskweave_nacos', 'wordpress': 'taskweave_wordpress',
-    'uniapp': 'taskweave_uniapp', 'wechat_dev': 'taskweave_wechat_dev',
+    'bt_panel': 'taskweave_bt_panel', 'nacos': 'taskweave_nacos', 'wordpress': 'taskweave_wordpress',
+    'xxl_job': 'taskweave_xxl_job',
+    'uniapp': 'taskweave_uniapp', 'miniprogram': 'taskweave_miniprogram',
 }
 
 
@@ -32,8 +33,8 @@ def validate_inventory(found, chromium):
 def require_resources(root):
     required = [
         'taskweave/infrastructure/sql', 'nicegui/static',
-        'ddddocr/common.onnx', 'taskweave_wechat_dev/node/bridge.cjs',
-        'taskweave_wechat_dev/node/release.cjs', 'taskweave_wechat_dev/node/ci/package-lock.json',
+        'ddddocr/common.onnx', 'taskweave_miniprogram/node/bridge.cjs',
+        'taskweave_miniprogram/node/release.cjs', 'taskweave_miniprogram/node/ci/package-lock.json',
         'browsers', 'taskweave_pdf/fonts/TaskWeavePDFSans-Regular.ttf',
         'taskweave_pdf/fonts/OFL.txt', 'taskweave_pdf/fonts/TaskWeavePDFSans-Regular.metrics.zlib',
         'pypdfium2_raw/libpdfium.dylib',

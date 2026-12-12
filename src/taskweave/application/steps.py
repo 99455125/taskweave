@@ -56,6 +56,9 @@ class StepUseCases:
         diagnostics = asyncio.run(self.authoring.validate_step(step))
         return {"step_id": step_id, "valid": not any(d["severity"] == "error" for d in diagnostics), "diagnostics": diagnostics}
 
+    def trial_attempt_status(self, step_id, content_hash):
+        return self.runs.latest_trial_attempt_status(step_id, content_hash)
+
     def trial_sessions(self, step_id, environment_id=None):
         self.steps.step(step_id)
         with self.coordinator.lock:

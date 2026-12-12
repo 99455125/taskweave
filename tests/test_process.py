@@ -14,8 +14,9 @@ from unittest.mock import patch
 
 from taskweave.core.ports import ResultRequest, Scope, StepResult
 from taskweave.core.validation import TaskError, validate
-from taskweave.infrastructure.storage import Results, uid
-from taskweave.infrastructure.worker import PluginContext, Resources
+from taskweave.infrastructure.storage import Results
+from taskweave.infrastructure.sqlite_storage import uid
+from taskweave.infrastructure.resource_sessions import PluginContext, Resources
 from taskweave.plugins.registry import Registry
 from taskweave_process import ProcessPlugin
 from taskweave_process.runner import ProcessError, run_command
@@ -376,9 +377,9 @@ class ProcessWorkerTests(unittest.TestCase):
         secret = 'worker-secret-never-persist-this'
         with patch.dict(os.environ, {'TASKWEAVE_WORKER_TEST_SECRET': secret}), tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as root, Application(home) as app:
             app.configure_plugin('process', True)
-            env = app.repo.save_environment('process failure evidence', {'process_root': root},
+            env = app.repositories.environments.save_environment('process failure evidence', {'process_root': root},
                 {'command_token': 'env:TASKWEAVE_WORKER_TEST_SECRET'})['environment_id']
-            task = app.repo.create_task('process failure evidence')['task_id']
+            task = app.repositories.tasks.create_task('process failure evidence')['task_id']
             command = ('import os,sys,time; from pathlib import Path; '
                 'print("partial success",flush=True); print(os.environ["CHILD_TOKEN"],flush=True); '
                 'print("x"*2000,flush=True); '
@@ -387,7 +388,7 @@ class ProcessWorkerTests(unittest.TestCase):
             inputs = {'executable': sys.executable, 'args': ['-c', command],
                 'env_secret_refs': {'CHILD_TOKEN': 'command_token'},
                 'timeout_seconds': 60 if cancel else 1, 'max_output_bytes': 1024}
-            step = app.repo.save_step(task, {'name': 'partial progress then stop', 'capabilities': ['process.run'],
+            step = app.repositories.steps.save_step(task, {'name': 'partial progress then stop', 'capabilities': ['process.run'],
                 'step_content': 'async def run(ctx, inputs):\n'
                     f'    execution = await ctx.call("process.run", {inputs!r})\n'
                     '    return ctx.result(data=execution)'})
@@ -406,10 +407,10 @@ class ProcessWorkerTests(unittest.TestCase):
             self.assertEqual(attempt['status'], 'FAILED')
             self.assertEqual(attempt['effect_state'], 'UNKNOWN')
             self.assertEqual(attempt['error_code'], 'CANCELLED' if cancel else 'PROCESS_TIMEOUT')
-            refs = app.repo.repositories.results.refs_for_attempt(attempt['attempt_id'])
+            refs = app.repositories.results.refs_for_attempt(attempt['attempt_id'])
             self.assertEqual(len(refs), 1, 'partial output must survive the host failure boundary')
             self.assertEqual(refs[0]['handler_id'], 'process.command_failure')
-            saved = app.repo.read_result(refs[0]['result_id'], Registry([ProcessPlugin()]))['data']
+            saved = app.repositories.results.read_result(refs[0]['result_id'], Registry([ProcessPlugin()]))['data']
             self.assertEqual(saved['error_code'], attempt['error_code'])
             self.assertEqual(saved['effect_state'], 'UNKNOWN')
             self.assertIn('partial success', saved['result']['stdout'])
@@ -421,7 +422,7 @@ class ProcessWorkerTests(unittest.TestCase):
                 self.assertLessEqual(len(saved['result'][stream].encode()), 1024)
                 self.assertTrue(saved['result'][stream + '_truncated'])
             with self.assertRaisesRegex(TaskError, 'OUTPUT_NOT_AVAILABLE'):
-                app.repo.read_output(run['run_id'], step['step_id'])
+                app.repositories.results.read_output(run['run_id'], step['step_id'])
 
     def test_real_worker_timeout_preserves_redacted_partial_diagnostic(self):
         self.run_failed_command(cancel=False)
@@ -433,12 +434,12 @@ class ProcessWorkerTests(unittest.TestCase):
         from taskweave.application.service import Application
         with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as root, Application(home) as app:
             app.configure_plugin('process', True)
-            task = app.repo.create_task('process evidence')['task_id']
-            app.repo.update_task(task, name='process evidence', input_schema={'type': 'object', 'properties': {
+            task = app.repositories.tasks.create_task('process evidence')['task_id']
+            app.repositories.tasks.update_task(task, name='process evidence', input_schema={'type': 'object', 'properties': {
                 'process_root': {'type': 'string', 'default': root}}})
             code = 'from pathlib import Path; Path("report.txt").write_text("worker evidence"); print("completed")'
             inputs = {'executable': sys.executable, 'args': ['-c', code]}
-            step = app.repo.save_step(task, {'name': 'execute and collect',
+            step = app.repositories.steps.save_step(task, {'name': 'execute and collect',
                 'capabilities': ['process.run', 'process.collect_artifacts', 'process.file'],
                 'step_content': 'async def run(ctx, inputs):\n'
                     f'    execution = await ctx.call("process.run", {inputs!r})\n'
@@ -449,7 +450,7 @@ class ProcessWorkerTests(unittest.TestCase):
             app.coordinator.start(run['run_id'], uid())
             finished = app.coordinator.wait(run['run_id'])
             self.assertEqual(finished['status'], 'SUCCEEDED', finished['attempts'])
-            self.assertEqual(app.repo.read_output(run['run_id'], step['step_id'])['stdout'], 'completed\n')
+            self.assertEqual(app.repositories.results.read_output(run['run_id'], step['step_id'])['stdout'], 'completed\n')
             artifacts = list((Path(home) / 'tasks' / task / 'artifacts').rglob('report'))
             self.assertEqual(len(artifacts), 1)
             self.assertEqual(artifacts[0].read_text(), 'worker evidence')

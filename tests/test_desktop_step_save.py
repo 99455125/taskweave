@@ -17,11 +17,11 @@ class DesktopStepSaveTests(RuntimeFixture):
             )
         )
         self.assertEqual(changed["validation_state"], "DRAFT")
-        old = self.app.repo.list_runs(self.task)[0]
+        old = self.app.repositories.runs.list_runs(self.task)[0]
         with self.assertRaises(TaskError):
             asyncio.run(controller.confirm(changed, old["run_id"]))
         self.assertEqual(
-            json.loads(self.app.repo.run(old["run_id"])["definition_json"])["steps"][0][
+            json.loads(self.app.repositories.runs.run(old["run_id"])["definition_json"])["steps"][0][
                 "delay_after_previous_seconds"
             ],
             0,

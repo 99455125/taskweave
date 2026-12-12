@@ -34,6 +34,21 @@ class StartupDraftTests(unittest.TestCase):
         self.assertEqual(draft.step_values(), {'first': {'flag': False}})
         self.assertEqual(draft.environment_id, 'env-a')
 
+    def test_partial_prefill_defers_cross_field_requirements(self):
+        draft = self.draft()
+        schema = {
+            'type': 'object', '$defs': {'count': {'type': 'integer'}},
+            'properties': {'count': {'$ref': '#/$defs/count'}, 'number': {'type': 'string'}},
+            'anyOf': [{'required': ['number']}, {'properties': {'count': {'const': 0}}, 'required': ['count']}],
+        }
+        draft.configure(schema, [], {})
+        self.assertEqual(draft.task_values(), {})
+        draft.task.change('count', 3)
+        self.assertEqual(draft.task_values(), {'count': 3})
+        draft.task.change('count', 'wrong')
+        with self.assertRaisesRegex(TaskError, 'count'):
+            draft.task_values()
+
     def test_bound_and_inherited_names_are_excluded_but_explicit_local_default_survives(self):
         draft = self.draft()
         self.assertEqual(set(draft.steps['first'].data['schema']['properties']), {'amount', 'flag'})

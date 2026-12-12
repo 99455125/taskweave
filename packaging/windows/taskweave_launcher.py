@@ -1,11 +1,8 @@
 """Frozen Windows desktop entry point."""
 
-import multiprocessing
-import sys
-
-from taskweave.__main__ import main
-
-
 if __name__ == "__main__":
+    import multiprocessing
     multiprocessing.freeze_support()
-    raise SystemExit(main(["workbench", *sys.argv[1:]]))
+
+    from taskweave.desktop.bundle import windows_main
+    raise SystemExit(windows_main())

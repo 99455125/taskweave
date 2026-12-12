@@ -2,8 +2,12 @@
 
 import asyncio
 import json
+from contextlib import ExitStack
 
-from taskweave.core.validation import TaskError, fingerprint, pointer, validate
+from taskweave.application.agent.projection import contextual_value, textual_evidence
+from taskweave.infrastructure.privacy import redact
+from taskweave.core.execution_queries import validate_history_query, validate_projection
+from taskweave.core.validation import TaskError, dumps, fingerprint, pointer, validate
 from taskweave.core.task_sequences import validate_definition
 from taskweave.core.sequence_flow import linear_flow, flow_operands
 
@@ -38,9 +42,8 @@ class SequenceUseCases:
                 raise TaskError("INPUT_INVALID", "Unknown task input")
             steps = self.steps.steps(node["task_id"])
             if not steps or (require_confirmed and any(step["validation_state"] != "VALIDATED" for step in steps)):
-                raise TaskError("STEP_NOT_VALIDATED")
-            if require_confirmed and not self.tasks.flow_is_confirmed(node['task_id']):
-                raise TaskError('FLOW_NOT_CONFIRMED')
+                raise TaskError("STEP_NOT_VALIDATED", f"任务「{task['name']}」需要至少一个步骤，并确认全部步骤后才能执行。")
+            self.tasks.flow(node['task_id'])
             for step_id, sources in node["step_inputs"].items():
                 step = next((step for step in steps if step["step_id"] == step_id), None)
                 if step is None or set(sources) & set(step["bindings"]):
@@ -89,6 +92,26 @@ class SequenceUseCases:
     def delete(self, sequence_id, expected_revision):
         return self.repository.delete_definition(sequence_id, expected_revision)
 
+    def clear_runs(self, sequence_id):
+        self.repository.get(sequence_id)
+        run_ids = sorted(row['sequence_run_id'] for row in self.repository.run_summaries(sequence_id))
+        with ExitStack() as guards:
+            for run_id in run_ids:
+                guards.enter_context(self.driver.guard(run_id))
+            targets = []
+            for run_id in run_ids:
+                try:
+                    run = self.repository.get_run(run_id)
+                except TaskError as error:
+                    if error.code == 'SEQUENCE_RUN_NOT_FOUND':
+                        continue
+                    raise
+                self._assert_run_deletable(run)
+                targets.append(run_id)
+            for run_id in targets:
+                self._finish_delete(run_id, self.repository.begin_cleanup(run_id))
+        return {'sequence_id': sequence_id, 'deleted_runs': len(targets)}
+
     def _validate_startup(self, definition, node_inputs, node_step_inputs):
         nodes = {node["node_id"]: node for node in definition["nodes"]}
         if not isinstance(node_inputs, dict) or not isinstance(node_step_inputs, dict):
@@ -102,7 +125,7 @@ class SequenceUseCases:
             automatic = set(bindings) | {key for key, source in mappings.items() if source["kind"] != "literal"}
             if set(values) - set(schema.get("properties", {})) or set(values) & automatic:
                 raise TaskError("INPUT_INVALID", "启动输入包含未知字段或自动来源字段")
-            validate(values, {**schema, "required": [key for key in schema.get("required", []) if key in values]})
+            validate(values, schema, partial_object=True)
 
         for nid in set(node_inputs) | set(node_step_inputs):
             node = nodes[nid]
@@ -121,17 +144,25 @@ class SequenceUseCases:
         self.driver.wake(started["sequence_run_id"])
         return started
 
-    def trial(self, sequence_id, request_id, inputs, node_inputs=None, node_step_inputs=None):
-        started = self.prepare_start(sequence_id, request_id, inputs, node_inputs, node_step_inputs, mode="TRIAL")
+    def trial(self, sequence_id, request_id, inputs, node_inputs=None, node_step_inputs=None, *,
+              guided=False, expected_revision=None):
+        started = self.prepare_start(sequence_id, request_id, inputs, node_inputs, node_step_inputs,
+                                     mode="TRIAL", guided=guided, expected_revision=expected_revision)
         self.driver.wake(started["sequence_run_id"])
         return started
 
-    def prepare_start(self, sequence_id, request_id, inputs, node_inputs=None, node_step_inputs=None, *, mode="EXECUTION"):
+    def prepare_start(self, sequence_id, request_id, inputs, node_inputs=None, node_step_inputs=None, *,
+                      mode="EXECUTION", guided=False, expected_revision=None):
         """Create the durable launch without waking a worker before outer commit."""
-        previous = self.repository.replay_start(sequence_id, request_id, inputs, node_inputs, node_step_inputs, mode=mode)
+        if not isinstance(guided, bool) or (guided and mode != "TRIAL"):
+            raise TaskError("INPUT_INVALID", "逐任务推进仅适用于组合调试")
+        previous = self.repository.replay_start(sequence_id, request_id, inputs, node_inputs, node_step_inputs,
+                                                mode=mode, guided=guided, launch_revision=expected_revision)
         if previous:
             return previous
         definition = self.repository.get(sequence_id)
+        if expected_revision is not None and definition["revision"] != expected_revision:
+            raise TaskError("EDIT_CONFLICT")
         validate(inputs, definition["input_schema"])
         self._validate_startup(definition, {} if node_inputs is None else node_inputs,
                                {} if node_step_inputs is None else node_step_inputs)
@@ -140,13 +171,73 @@ class SequenceUseCases:
         environment_hashes = {node["node_id"]: fingerprint(self.environments.environment(node["environment_id"])) for node in definition["nodes"]}
         started = self.repository.create_run(sequence_id, request_id, inputs, task_hashes, environment_hashes,
                                              self.registry.versions, expected_revision=definition["revision"],
-                                             node_inputs=node_inputs, node_step_inputs=node_step_inputs, mode=mode)
+                                             node_inputs=node_inputs, node_step_inputs=node_step_inputs, mode=mode,
+                                             guided=guided, launch_revision=expected_revision)
         return started
 
-    def run_get(self, sequence_run_id):
+    def approve_trial(self, sequence_run_id, execution_paths, command_id):
+        if (not isinstance(execution_paths, list) or not execution_paths
+                or any(not isinstance(path, str) or not path for path in execution_paths)
+                or len(set(execution_paths)) != len(execution_paths)
+                or not isinstance(command_id, str) or not command_id):
+            raise TaskError("INPUT_INVALID")
+        with self.driver.guard(sequence_run_id):
+            self.repository.approve_trial(sequence_run_id, sorted(execution_paths), command_id)
+        self.driver.wake(sequence_run_id)
+        return self.run_get(sequence_run_id, projection="progress")
+
+    def run_get(self, sequence_run_id, projection=None, execution_path=None):
+        validate_projection(projection, ('snapshot', 'inputs', 'progress', 'handoff'))
+        if projection == 'handoff':
+            if not isinstance(execution_path, str) or not execution_path:
+                raise TaskError("SEQUENCE_INSTANCE_REQUIRED")
+            return self.trial_handoff(sequence_run_id, execution_path)
+        if projection == 'progress':
+            return self.repository.run_progress(sequence_run_id)
+        if projection in ('snapshot', 'inputs'):
+            return self.repository.run_document(sequence_run_id, projection)
         return self.repository.get_run(sequence_run_id)
 
-    def run_list(self, sequence_id=None):
+    def trial_handoff(self, run_id, path):
+        data = self.repository.handoff_data(run_id, path)
+        node = data["node"]
+
+        def project(values, sources, manual):
+            mappings = {}
+            shown = {}
+            for field, source in sources.items():
+                mappings[field] = {key: value for key, value in source.items() if key != "value"}
+            for field, value in values.items():
+                source = mappings.get(field, {})
+                kind = source.get("kind")
+                if field in manual:
+                    mappings[field] = {"kind": "manual"}
+                elif kind in {"loop", "branch"} and source.get("field") != "index":
+                    # Aliases may hide sensitivity inherited from a different scope.
+                    value = "[REDACTED]"
+                else:
+                    value = contextual_value(value, source, lambda wrapped: textual_evidence(redact(wrapped, None)))
+                safe_value = textual_evidence(redact({field: value}, None)[field])
+                shown[field] = safe_value if len(dumps(safe_value).encode()) <= 4096 else {"preview_omitted": "值较大，可从任务结果查看"}
+            return shown, mappings
+
+        inputs, mappings = project(data["inputs"], node["inputs"], data["manual"])
+        step_inputs, step_mappings = {}, {}
+        for step_id in node["step_inputs"].keys() | data["step_inputs"].keys():
+            step_inputs[step_id], step_mappings[step_id] = project(
+                data["step_inputs"].get(step_id, {}), node["step_inputs"].get(step_id, {}),
+                data["manual_steps"].get(step_id, {}))
+        return {
+            "task_id": node["task_id"], "environment_id": node["environment_id"], "revision": data["revision"],
+            "status": data["status"], "run_id": data["run_id"], "error": data["error"],
+            "error_code": data["error_code"], "inputs": inputs, "mappings": mappings,
+            "step_inputs": step_inputs, "step_mappings": step_mappings, "step_names": data["step_names"],
+        }
+
+    def run_list(self, sequence_id=None, *, summaries=False, run_ids=None, page=None):
+        validate_history_query(summaries, run_ids, page)
+        if summaries or run_ids is not None or page is not None:
+            return self.repository.run_summaries(sequence_id, run_ids, page)
         return self.repository.list_runs(sequence_id)
 
     def _current_child(self, sequence_run_id, execution_path=None, statuses=None):
@@ -193,6 +284,8 @@ class SequenceUseCases:
             if self.runs.runs.attempt_run_id(attempt_id) != member["run_id"]:
                 raise TaskError("SEQUENCE_CHILD_MISMATCH")
             result = self.runs._managed_reconcile(attempt_id, decision, evidence, command_id)
+            if self.runs.stored(member["run_id"])["status"] != "PAUSED":
+                return result
             self.repository.set_node_status(sequence_run_id, member["execution_path"], "PAUSED")
             if run["status"] != "RUNNING":
                 self.repository.set_run_status(sequence_run_id, "PAUSED", member["node_id"], execution_path=member["execution_path"])
@@ -203,10 +296,11 @@ class SequenceUseCases:
         with self.driver.guard(sequence_run_id):
             run = self.repository.get_run(sequence_run_id)
             if (operation == "pause" and run["status"] not in {"READY", "RUNNING"}
-                    or operation == "cancel" and run["status"] in {"SUCCEEDED", "CANCELLED", "DELETING"}):
+                    or operation == "cancel" and run["status"] in {"SUCCEEDED", "DELETING"}):
                 raise TaskError("SEQUENCE_STATE_INVALID")
-            self.repository.set_run_status(sequence_run_id, "PAUSED" if operation == "pause" else "CANCELLED",
-                run["current_node_id"], stop_intent=operation, execution_path=run["current_execution_path"])
+            if run['status'] != 'CANCELLED':
+                self.repository.set_run_status(sequence_run_id, "PAUSED" if operation == "pause" else "CANCELLED",
+                    run["current_node_id"], stop_intent=operation, execution_path=run["current_execution_path"])
             for member in run["nodes"]:
                 if member["run_id"] and self.runs.stored(member["run_id"])["status"] == "RUNNING":
                     try:
@@ -219,6 +313,17 @@ class SequenceUseCases:
                         if (exc.code != "RUN_STATE_INVALID" or self.runs.stored(member["run_id"])["status"]
                                 not in {"SUCCEEDED", "FAILED", "INTERRUPTED", "PAUSED", "CANCELLED"}):
                             raise
+                if (operation == 'cancel' and member['run_id']
+                        and self.runs.stored(member['run_id'])['status']
+                        in {'READY', 'FAILED', 'INTERRUPTED', 'PAUSED'}):
+                    # Ending a retained instance releases its lease and worker,
+                    # preserving attempts, results and the frozen run definition.
+                    # A distinct receipt also handles a running child failing
+                    # concurrently with the initial cancel request.
+                    self.runs._managed_control(member['run_id'], str(uuid5(NAMESPACE_URL,
+                        f"taskweave:sequence:{sequence_run_id}:{command_id}:{member['execution_path']}:abandon")),
+                        'abandon')
+        self.driver.wake(sequence_run_id, existing_only=True)
         return self.run_get(sequence_run_id)
 
     def pause(self, sequence_run_id, command_id):
@@ -237,7 +342,7 @@ class SequenceUseCases:
             else:
                 if run["status"] not in {"PAUSED", "BLOCKED", "RUNNING"}:
                     raise TaskError("SEQUENCE_STATE_INVALID")
-                members = [item for item in run["nodes"] if item["status"] != "SUCCEEDED"
+                members = [item for item in run["nodes"] if item["status"] not in {"SUCCEEDED", "WAITING_CONFIRMATION"}
                            and (execution_path is None or item["execution_path"] == execution_path)]
                 if execution_path is not None and not members:
                     raise TaskError("SEQUENCE_CHILD_NOT_READY")
@@ -261,12 +366,17 @@ class SequenceUseCases:
         self.driver.wake(sequence_run_id)
         return self.run_get(sequence_run_id)
 
+    def _assert_run_deletable(self, run):
+        if run['status'] in {'READY', 'RUNNING'} or any(
+            member['run_id'] and self.runs.stored(member['run_id'])['status'] == 'RUNNING'
+            for member in run['nodes']
+        ):
+            raise TaskError('SEQUENCE_RUN_BUSY', '请先停止组合执行，再清理运行')
+
     def run_delete(self, sequence_run_id):
         with self.driver.guard(sequence_run_id):
             run = self.repository.get_run(sequence_run_id)
-            for member in run["nodes"]:
-                if member["run_id"] and self.runs.stored(member["run_id"])["status"] == "RUNNING":
-                    raise TaskError("SEQUENCE_RUN_BUSY")
+            self._assert_run_deletable(run)
             children = self.repository.begin_cleanup(sequence_run_id)
             self._finish_delete(sequence_run_id, children)
         return {"deleted": sequence_run_id}

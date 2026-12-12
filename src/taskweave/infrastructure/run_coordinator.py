@@ -9,7 +9,7 @@ from pathlib import Path
 import threading
 import time
 from taskweave.core.validation import TaskError, dumps, fingerprint, resolve, validate
-from taskweave.core.repositories import EnvironmentRepository, ResultRepository, RunRepository, StepRepository, TaskRepository
+from taskweave.core.repositories import EnvironmentRepository, ResultRepository, StepRepository, TaskRepository
 from taskweave.infrastructure.sqlite_storage import now, uid, valid_id, initialize
 from taskweave.infrastructure.privacy import redact
 from taskweave.infrastructure.worker_transport import WorkerTransport
@@ -20,12 +20,9 @@ _RESULT_INITIALIZATION_LOCK = threading.Lock()
 
 
 class Coordinator:
-    def __init__(self, runs: RunRepository | None, tasks: TaskRepository, steps: StepRepository, environments: EnvironmentRepository, results: ResultRepository, registry, factory, home, recover=True, *, queries: RunQueries | None = None, events: RunEvents | None = None, leases: RunLeases | None = None, writes: RunWrites | None = None, flow_runs=None):
-        self.runs, self.tasks, self.steps, self.environments, self.results = runs, tasks, steps, environments, results
-        self.queries: RunQueries = queries if queries is not None else runs
-        self.events: RunEvents = events if events is not None else runs
-        self.leases: RunLeases = leases if leases is not None else runs
-        self.writes: RunWrites = writes if writes is not None else runs
+    def __init__(self, tasks: TaskRepository, steps: StepRepository, environments: EnvironmentRepository, results: ResultRepository, registry, factory, home, recover=True, *, queries: RunQueries, events: RunEvents, leases: RunLeases, writes: RunWrites, flow_runs=None):
+        self.tasks, self.steps, self.environments, self.results = tasks, steps, environments, results
+        self.queries, self.events, self.leases, self.writes = queries, events, leases, writes
         self.flow_runs = flow_runs
         self.registry, self.factory = registry, factory
         self.home = Path(home).resolve()
@@ -33,6 +30,8 @@ class Coordinator:
         self.lock = threading.RLock()
         self.transport = WorkerTransport(self.home, self.factory)
         self.thread = None
+        self._finished_thread = None
+        self.on_available = None
         self.session_key = self.session_run_id = None
         self.context_session_id = None
         self.context_paths = {}
@@ -45,6 +44,7 @@ class Coordinator:
         self.closing = False
         self.branch_workers = {}
         self.explicit_scene = False
+        self.borrowed_scene = False
         self.max_parallel_actions = 8
         self.execution_capacity = None
         if recover:
@@ -105,11 +105,21 @@ class Coordinator:
 
     @contextmanager
     def scene_guard(self):
-        self.transport.claim('lifecycle:' + uid())
+        transport = self.transport
+        transport.claim('lifecycle:' + uid())
         try:
             yield
         finally:
-            self.transport.release()
+            transport.release()
+            self._signal_available(self.session_run_id)
+
+    def executing(self):
+        thread = self.thread
+        return bool(thread and thread is not self._finished_thread and thread.is_alive())
+
+    def _signal_available(self, run_id):
+        if self.on_available is not None and run_id:
+            self.on_available(run_id)
 
     def _done(self, run_id, status):
         terminal = status in {"SUCCEEDED", "CANCELLED"}
@@ -120,9 +130,12 @@ class Coordinator:
     def _receipt(self, command_id, run_id, body, operation):
         return self.leases.command_receipt(command_id, run_id, body, operation)
 
+    def single_step_enabled(self, run_id):
+        return self.queries.private_run_request(run_id).get('single_step', False)
+
     def start(
         self, run_id, command_id, mode="ALL", target_step_id=None, retry_step_id=None, start_step_id=None,
-        retry_execution_path=None,
+        retry_execution_path=None, *, _restart_origin=None,
     ):
         with self.lock:
             started = []
@@ -132,6 +145,8 @@ class Coordinator:
                 "target": target_step_id,
                 "retry": retry_step_id,
             }
+            if _restart_origin is not None:
+                body["restart_origin"] = _restart_origin
             if retry_execution_path is not None:
                 body["retry_execution_path"] = retry_execution_path
 
@@ -147,7 +162,7 @@ class Coordinator:
                     raise TaskError("MODE_INVALID")
                 if run["status"] not in {"READY", "PAUSED", "FAILED", "INTERRUPTED"}:
                     raise TaskError("RUN_STATE_INVALID")
-                if self.thread and self.thread.is_alive():
+                if self.executing():
                     raise TaskError("RUN_BUSY")
                 if run["definition_hash"] != self.tasks.definition_hash(run["task_id"]):
                     raise TaskError("RUN_CONFIG_CHANGED")
@@ -160,8 +175,8 @@ class Coordinator:
                 if self.queries.has_unresolved_attempts(run_id):
                     raise TaskError("RECONCILIATION_REQUIRED")
                 steps = self.steps.steps(run["task_id"])
-                frozen_flow = json.loads(run["definition_json"]).get("flow") if run["definition_json"] else None
-                controlled = (frozen_flow is not None and not is_linear_flow(frozen_flow)
+                frozen_flow = json.loads(run["definition_json"])["flow"]
+                controlled = (not is_linear_flow(frozen_flow)
                               and (run["mode"] != "TRIAL" or json.loads(run["request_json"]).get("flow_trial")))
                 if run["trial_step_id"]:
                     if json.loads(run['request_json']).get('flow_trial'):
@@ -221,9 +236,9 @@ class Coordinator:
                 self.thread.start()
             return response
 
-    def control(self, run_id, command_id, operation):
+    def control(self, run_id, command_id, operation, *, enabled=None):
         with self.lock, (self.scene_guard() if operation == 'abandon' else nullcontext()):
-            if operation != 'abandon':
+            if operation not in {'abandon', 'set_single_step'}:
                 self.assert_scene_idle(allow_run_id=run_id)
             owned = []
 
@@ -231,6 +246,17 @@ class Coordinator:
                 if self.has_context_recordings() and operation == 'abandon':
                     raise TaskError('CONTEXT_RECORDING_PENDING', '请先保存确认或丢弃录制，再结束实例')
                 run = self.queries.run(run_id)
+                if operation == "set_single_step":
+                    if not isinstance(enabled, bool):
+                        raise TaskError("MODE_INVALID")
+                    if run["mode"] != "EXECUTION" or run["status"] not in {
+                        "READY", "RUNNING", "PAUSED", "FAILED", "INTERRUPTED",
+                    }:
+                        raise TaskError("RUN_STATE_INVALID")
+                    request = json.loads(run["request_json"])
+                    request["single_step"] = enabled
+                    self.writes.update_run_request(run_id, dumps(request))
+                    return {"run_id": run_id, "single_step": enabled}
                 if operation == "pause":
                     if run["status"] != "RUNNING":
                         raise TaskError("RUN_STATE_INVALID")
@@ -252,46 +278,42 @@ class Coordinator:
                     raise TaskError("COMMAND_INVALID")
                 return {"run_id": run_id, "requested": operation}
 
-            response = self._receipt(
-                command_id, run_id, {"operation": operation}, apply
-            )
+            body = {"operation": operation}
+            if operation == "set_single_step":
+                body["enabled"] = enabled
+            response = self._receipt(command_id, run_id, body, apply)
             if (
                 operation == "abandon"
                 and owned
-                and not (self.thread and self.thread.is_alive())
+                and not self.executing()
             ):
                 self._stop_worker()
             return response
 
     def clear_task_runs(self, task_id):
-        import shutil
-        with self.lock, self.scene_guard():
+        with self.lock:
             self.tasks.task(task_id)
-            runs = self.queries.runs_for_task(task_id)
+            runs = self.queries.independent_runs_for_task(task_id)
             ids = {run['run_id'] for run in runs}
-            if any(run['status'] == 'RUNNING' for run in runs) or (self.session_run_id in ids and self.thread and self.thread.is_alive()):
+            if any(run['status'] == 'RUNNING' for run in runs) or (self.session_run_id in ids and self.executing()):
                 raise TaskError('RUN_BUSY', '请先暂停或结束正在执行的步骤，再清理任务')
             if self.session_run_id in ids:
                 if self.has_context_recordings():
                     raise TaskError('CONTEXT_RECORDING_PENDING', '请先处理未保存录制，再清理运行')
-                self._stop_worker()
-            self.writes.clear_task_run_records(task_id)
-            directory = self.task_data_root / valid_id(task_id)
-            if directory.exists():
-                shutil.rmtree(directory)
+                self.assert_scene_idle()
+            for run in runs:
+                self.delete_run(run['run_id'])
             return {'task_id': task_id, 'deleted_runs': len(runs)}
 
     def delete_run(self, run_id):
         with self.lock, self.scene_guard():
             run = self.queries.run(run_id)
-            if run['status'] == 'RUNNING' or (self.thread and self.thread.is_alive() and self.session_run_id == run_id):
+            if run['status'] == 'RUNNING' or (self.executing() and self.session_run_id == run_id):
                 raise TaskError('RUN_BUSY', '请先结束正在执行的步骤，再删除执行')
             if self.session_run_id == run_id:
                 if self.has_context_recordings():
                     raise TaskError('CONTEXT_RECORDING_PENDING', '请先处理未保存录制，再删除运行')
                 self._stop_worker()
-            self.leases.release_lease(run_id)
-            self.writes.reset_run_results(run_id)
             self.writes.delete_run_record(run_id)
             return {'deleted': run_id}
 
@@ -301,13 +323,14 @@ class Coordinator:
             if self.has_context_recordings():
                 raise TaskError('CONTEXT_RECORDING_PENDING', '请先处理未保存录制，再重新运行')
             if self.leases.has_command_receipt(command_id):
-                return self.start(run_id, command_id, mode='UNTIL', target_step_id=target_step_id, start_step_id=start_step_id)
+                definition = json.loads(self.queries.run(run_id)['definition_json'])
+                structured = not is_linear_flow(definition['flow'])
+                return self.start(run_id, command_id, mode='UNTIL', target_step_id=target_step_id, start_step_id=None if structured else start_step_id, _restart_origin=start_step_id or '$root')
             with self.scene_guard():
                 run = self.queries.run(run_id)
-                frozen_flow = json.loads(run["definition_json"]).get("flow") if run["definition_json"] else None
-                if frozen_flow is not None and not is_linear_flow(frozen_flow):
-                    raise TaskError("FLOW_RESTART_NEW_RUN", "含条件或循环的流程请新建执行后从头运行")
-                if run['mode'] != 'EXECUTION' or run['status'] == 'RUNNING' or (self.thread and self.thread.is_alive()):
+                frozen_flow = json.loads(run["definition_json"])["flow"]
+                controlled = not is_linear_flow(frozen_flow)
+                if run['mode'] != 'EXECUTION' or run['status'] == 'RUNNING' or self.executing():
                     raise TaskError('RUN_BUSY', '请先暂停或结束正在执行的步骤')
                 if run['definition_hash'] != self.tasks.definition_hash(run['task_id']):
                     raise TaskError('RUN_CONFIG_CHANGED')
@@ -319,7 +342,12 @@ class Coordinator:
                     raise TaskError('STEP_NOT_VALIDATED')
                 if target_step_id not in {s['step_id'] for s in self.steps.steps(run['task_id'])}:
                     raise TaskError('TARGET_INVALID')
-                if start_step_id is not None:
+                if self.queries.has_unresolved_attempts(run_id):
+                    raise TaskError('RECONCILIATION_REQUIRED')
+                if controlled and start_step_id is not None:
+                    self.flow_runs.restart_from(run_id, start_step_id)
+                    self.writes.restore_prefill_inputs(run_id)
+                elif start_step_id is not None:
                     ids = [step['step_id'] for step in self.steps.steps(run['task_id'])]
                     if start_step_id not in ids or ids.index(start_step_id) > ids.index(target_step_id):
                         raise TaskError('TARGET_INVALID')
@@ -329,8 +357,9 @@ class Coordinator:
                 else:
                     self._stop_worker()
                 self.leases.release_lease(run_id)
-                self.writes.reset_run_results(run_id, from_step_id=start_step_id)
-            return self.start(run_id, command_id, mode='UNTIL', target_step_id=target_step_id, start_step_id=start_step_id)
+                if not controlled or start_step_id is None:
+                    self.writes.reset_run_results(run_id, from_step_id=start_step_id)
+            return self.start(run_id, command_id, mode='UNTIL', target_step_id=target_step_id, start_step_id=None if controlled else start_step_id, _restart_origin=start_step_id or '$root')
 
     def reconcile(self, attempt_id, decision, evidence, command_id):
         if decision not in {"not_completed", "completed"}:
@@ -361,7 +390,8 @@ class Coordinator:
                     dumps(redact({"decision": decision, "evidence": evidence})),
                     now() if decision == "completed" else None,
                 )
-                self.writes.set_run_status(a["run_id"], "PAUSED")
+                if not self.queries.has_unresolved_attempts(a["run_id"]):
+                    self.writes.set_run_status(a["run_id"], "PAUSED")
                 return {"attempt_id": attempt_id, "decision": decision}
 
             return self._receipt(
@@ -392,21 +422,54 @@ class Coordinator:
                   else resolve(step['bindings'], task, environment,
                       lambda sid, output: self.results.read_output(run['run_id'], sid, output, self.registry)))
         values.update(request.get('step_inputs', {}).get(step['step_id'], {}))
-        return automatic_inputs(step['input_schema'], environment, task, values)
+        return automatic_inputs(step['input_schema'], environment, task, values,
+            task_overrides={**request.get('initial_inputs', {}), **request.get('provided_task_inputs', {})})
 
     def wait_for_inputs(self, run, scope, step, schema, values, missing, execution_path=None):
-        request = json.loads(self.queries.run(run['run_id'])['request_json'])
         editable = {key: spec for key, spec in schema.get('properties', {}).items()
                     if scope == 'task' or key not in step['bindings']}
-        request['waiting_input'] = {'id': uid(), 'scope': scope, 'step_id': step['step_id'],
+        waiting = {'id': uid(), 'scope': scope, 'step_id': step['step_id'],
             'schema': {**schema, 'properties': editable,
                        'required': [key for key in schema.get('required', []) if key in editable]},
             'values': {key: values[key] for key in editable if key in values}, 'missing': missing}
         if execution_path is not None:
-            request['waiting_input']['execution_path'] = execution_path
-        self.writes.update_run_request(run['run_id'], dumps(request))
+            waiting['execution_path'] = execution_path
+        with self.lock:
+            request = json.loads(self.queries.run(run['run_id'])['request_json'])
+            request['waiting_input'] = waiting
+            self.writes.update_run_request(run['run_id'], dumps(request))
         self.events.event(run['run_id'], 'InputRequested', {'scope': scope, 'step_id': step['step_id'], 'missing': missing})
         self._done(run['run_id'], 'PAUSED')
+
+    def save_prefills(self, run_id, command_id, inputs, step_inputs):
+        with self.lock:
+            def apply():
+                run = self.queries.run(run_id)
+                if run['mode'] != 'EXECUTION' or run['status'] in {'CANCELLED', 'DELETING'}:
+                    raise TaskError('RUN_STATE_INVALID')
+                if run['definition_hash'] != self.tasks.definition_hash(run['task_id']):
+                    raise TaskError('RUN_CONFIG_CHANGED')
+                schema = json.loads(self.tasks.task(run['task_id'])['input_schema_json'])
+                if not isinstance(inputs, dict) or set(inputs) - set(schema.get('properties', {})):
+                    raise TaskError('INPUT_INVALID')
+                validate(inputs, {**schema, 'required': []})
+                supplied = self.writes.normalize_step_inputs(run['task_id'], step_inputs)
+                request = json.loads(run['request_json'])
+                # Replace editable prefills; pause-time inputs remain temporary.
+                request.pop('provided_task_inputs', None)
+                request['initial_inputs'] = inputs
+                request['initial_step_inputs'] = supplied
+                request['step_inputs'] = supplied
+                request.pop('instance_inputs', None)
+                request.pop('waiting_input', None)
+                environment, _ = self.environments.environment(run['environment_id'])
+                effective = {**{k: v for k, v in environment.items() if k in schema.get('properties', {})},
+                             **{k: v['default'] for k, v in schema.get('properties', {}).items() if 'default' in v}, **inputs}
+                self.writes.provide_run_inputs(run_id, dumps(effective), dumps(redact(effective)),
+                    dumps(request), uid(), dumps({'operation': 'prefills.save', 'keys': list(inputs)}), now())
+                return {'run_id': run_id, 'status': run['status']}
+            return self._receipt(command_id, run_id,
+                {'operation': 'prefills.save', 'inputs': inputs, 'step_inputs': step_inputs}, apply)
 
     def provide_inputs(self, run_id, command_id, inputs, step_inputs=None, *, expected_input_id=None):
         with self.lock:
@@ -414,7 +477,7 @@ class Coordinator:
                 run = self.queries.run(run_id)
                 request = json.loads(run['request_json'])
                 waiting = request.get('waiting_input')
-                if run['status'] != 'PAUSED' or not waiting or (self.thread and self.thread.is_alive()):
+                if run['status'] != 'PAUSED' or not waiting or self.executing():
                     raise TaskError('RUN_STATE_INVALID')
                 if expected_input_id is not None and waiting.get('id') != expected_input_id:
                     raise TaskError('INPUT_REQUEST_STALE', '补参请求已变化，请重新打开补参窗口')
@@ -425,6 +488,7 @@ class Coordinator:
                     raise TaskError('INPUT_REQUIRED', '请填写必填参数')
                 validate(values, {**waiting['schema'], 'additionalProperties': True})
                 if waiting['scope'] == 'task':
+                    request.setdefault('provided_task_inputs', {}).update(inputs)
                     task_values = {**json.loads(run['inputs_json']), **inputs}
                     task_inputs_json = dumps(task_values)
                     input_summary_json = dumps(redact(task_values))
@@ -455,12 +519,14 @@ class Coordinator:
             self._drive(run_id, mode, target)
         finally:
             self.transport.release()
+            self._finished_thread = threading.current_thread()
+            self._signal_available(run_id)
 
     def _drive(self, run_id, mode, target):
         try:
             run = self.queries.run(run_id)
-            frozen_flow = json.loads(run["definition_json"]).get("flow") if run["definition_json"] else None
-            if (self.flow_runs is not None and frozen_flow is not None and not is_linear_flow(frozen_flow)
+            frozen_flow = json.loads(run["definition_json"])["flow"]
+            if (self.flow_runs is not None and not is_linear_flow(frozen_flow)
                     and (run["mode"] != "TRIAL" or json.loads(run["request_json"]).get("flow_trial"))):
                 from taskweave.infrastructure.flow_runner import FlowRunner
                 FlowRunner(self).drive(run_id, mode, target)
@@ -483,6 +549,7 @@ class Coordinator:
             if missing and (run['mode'] == 'EXECUTION' or json.loads(run['request_json']).get('flow_trial') or steps[0]['position'] == 0):
                 self.wait_for_inputs(run, 'task', steps[0], task_schema, task_values, missing)
                 return
+            completed_step = False
             for position, step in enumerate(steps):
                 latest = self.queries.latest_attempt(run_id, step["step_id"])
                 if latest and latest["status"] == "SUCCEEDED":
@@ -495,10 +562,12 @@ class Coordinator:
                 if (
                     position
                     and (run["mode"] != "TRIAL" or json.loads(run["request_json"]).get("flow_trial"))
-                    and not self._wait_interval(run_id, step, steps[position - 1])
+                    and not self._wait_interval(run_id, step, steps[position - 1], after_step=completed_step)
                 ):
                     return
-                if self.cancel.is_set() or (position and self.pause_requested.is_set()):
+                if self.cancel.is_set() or (position and self.pause_requested.is_set()) or (
+                    completed_step and self.single_step_enabled(run_id)
+                ):
                     self._done(
                         run_id, "CANCELLED" if self.cancel.is_set() else "PAUSED"
                     )
@@ -512,14 +581,16 @@ class Coordinator:
                 if missing:
                     self.wait_for_inputs(run, 'step', step, step['input_schema'], effective, missing)
                     return
-                if not self._attempt(run, step):
+                if not self._attempt(run, step, after_step=completed_step):
                     return
+                completed_step = True
                 if self.cancel.is_set():
                     self._done(run_id, "CANCELLED")
                     return
                 if (
                     self.pause_requested.is_set()
                     or mode == "NEXT"
+                    or self.single_step_enabled(run_id)
                     or (mode == "UNTIL" and step["step_id"] == target)
                 ):
                     break
@@ -547,7 +618,7 @@ class Coordinator:
             self._done(run_id, "INTERRUPTED")
             self._stop_worker(force=True)
 
-    def _wait_interval(self, run_id, step, previous):
+    def _wait_interval(self, run_id, step, previous, *, after_step=False):
         seconds = step.get("delay_after_previous_seconds", 0)
         if not seconds:
             self.writes.clear_waiting_step(run_id)
@@ -566,7 +637,7 @@ class Coordinator:
             if self.cancel.is_set():
                 self._done(run_id, "CANCELLED")
                 return False
-            if self.pause_requested.is_set() or self.closing:
+            if self.pause_requested.is_set() or self.closing or (after_step and self.single_step_enabled(run_id)):
                 self._done(run_id, "PAUSED")
                 return False
             if time.monotonic() >= heartbeat:
@@ -576,16 +647,22 @@ class Coordinator:
         self.writes.clear_waiting_step(run_id)
         return True
 
-    def _attempt(self, run, step, execution_path=None, input_resolver=None, *, execution_slot_reserved=False):
+    def _attempt(self, run, step, execution_path=None, input_resolver=None, *, execution_slot_reserved=False, after_step=False):
         capacity = self.execution_capacity
         if capacity is not None and not execution_slot_reserved:
             while not capacity.try_acquire():
-                if self.cancel.is_set() or self.pause_requested.is_set() or self.closing:
+                if (
+                    self.cancel.is_set() or self.pause_requested.is_set() or self.closing
+                    or (after_step and self.single_step_enabled(run["run_id"]))
+                ):
                     self._done(run["run_id"], "CANCELLED" if self.cancel.is_set() else "PAUSED")
                     return False
                 self.leases.heartbeat(run["run_id"], now())
                 self.cancel.wait(0.05)
         try:
+            if after_step and self.single_step_enabled(run["run_id"]):
+                self._done(run["run_id"], "CANCELLED" if self.cancel.is_set() else "PAUSED")
+                return False
             return self._execute_attempt(run, step, execution_path, input_resolver)
         finally:
             if capacity is not None:
@@ -749,7 +826,7 @@ class Coordinator:
             if not self.session_run_id:
                 return []
             run = self.queries.run(self.session_run_id)
-            if run['task_id'] != task_id or run['status'] not in {'PAUSED', 'FAILED', 'INTERRUPTED', 'SUCCEEDED'} or (self.thread and self.thread.is_alive()):
+            if run['task_id'] != task_id or run['status'] not in {'PAUSED', 'FAILED', 'INTERRUPTED', 'SUCCEEDED'} or self.executing():
                 return []
             if self.branch_workers:
                 details = self.queries.run_details(run['run_id'])
@@ -800,7 +877,7 @@ class Coordinator:
                 or step["task_id"] != run["task_id"]
             ):
                 raise TaskError("CONTEXT_RUN_STATE_INVALID")
-            if self.thread and self.thread.is_alive():
+            if self.executing():
                 raise TaskError("RUN_BUSY")
             if self.branch_workers:
                 worker, path = self._branch_context_owner(run_id, step_id, execution_path, expected_session_id)
@@ -905,6 +982,8 @@ class Coordinator:
             if claimed:
                 self.transport.release()
             self.lock.release()
+            if claimed:
+                self._signal_available(run_id)
 
     def wait(self, run_id, timeout=30):
         deadline = time.monotonic() + timeout
@@ -916,9 +995,15 @@ class Coordinator:
             time.sleep(0.02)
         raise TaskError("WAIT_TIMEOUT")
 
-    def close(self):
+    def close(self, *, preserve_borrowed_scene=False):
         owned_run = self.session_run_id
         with self.lock:
+            if preserve_borrowed_scene and self.borrowed_scene:
+                self.transport = WorkerTransport(self.home, self.factory)
+                self.cancel = self.transport.cancel
+                self.context_recordings = set()
+                self.context_recording_delivered = {}
+                self.context_recording_capabilities = {}
             self.closing = True
             self.pause_requested.set()
             self.cancel.set()

@@ -52,4 +52,4 @@ HBuilderX 配置 `kind=hbuilderx`、`hbuilderx_path`；development 使用官方 
 
 同一 worker 可跨步骤保留 project role。每个公共动作（包括 inspect READ）先将该资源 owner 迁移到当前 attempt，再取得诊断 journal；旧 attempt 只有在最后 owner 离开后释放，peer role 的已接受证据保持。项目关闭幂等并清理最后 owner 的历史 journal；构建/测试不可变历史仍按原有64条上限保留到资源关闭。owner 迁移不清除原生 UNKNOWN 租约，不改跨 worker quarantine 或产物身份验证。
 
-`check_artifact` 的成功结果新增兼容字段 `output_path`（本轮检查的 canonical 产物目录）；既有输入和字段保持不变。微信预览组合以该路径及完整 `artifacts` 清单绑定发布目录与构建字节，见 [组合示例](../../examples/devops/miniprogram_preview.py)。
+`check_artifact` 的成功结果新增兼容字段 `output_path`（本轮检查的 canonical 产物目录）；既有输入和字段保持不变。微信预览组合以该路径及完整 `artifacts` 清单绑定发布目录与构建字节。

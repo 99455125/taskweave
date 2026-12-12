@@ -1,5 +1,7 @@
 """Compact explicit resource scene and optional result-sample selection."""
+from copy import deepcopy
 from nicegui import ui
+from taskweave.core.validation import TaskError
 
 
 class DebugSources:
@@ -8,10 +10,15 @@ class DebugSources:
         self.environment_id, self.current = environment_id, current
         self.scene = self.results = None
         self.rows = {}
+        self.result_generation = 0
+        self.input_values = lambda: {}
 
     async def refresh(self):
         rows = await self.controller.call('step.trial.sessions', step_id=self.step['step_id'],
                                           environment_id=self.environment_id())
+        await self.show_scenes(rows)
+
+    async def show_scenes(self, rows):
         if not self.current() or self.scene.is_deleted:
             return
         self.rows = {row['session_id']: row for row in rows}
@@ -21,6 +28,8 @@ class DebugSources:
         if selected not in options:
             options[selected] = '所选现场已结束 · 请重新选择'
         self.scene.set_options(options, value=selected)
+        if self.results is not None:
+            await self.render_results()
 
     async def render(self):
         with ui.row().classes('w-full items-center gap-2 flex-nowrap'):
@@ -33,7 +42,7 @@ class DebugSources:
         self.scene.on_value_change(self._select_scene)
         return self
 
-    def _select_scene(self, event):
+    async def _select_scene(self, event):
         if not self.current():
             return
         if event.value == 'new':
@@ -41,64 +50,48 @@ class DebugSources:
         elif event.value in self.rows:
             row = self.rows[event.value]
             self.state.scene = {'run_id': row['run_id'], 'session_id': row['session_id']}
+        self.state.result_sources.clear()
+        await self.render_results()
 
     async def render_results(self):
-        dependencies = {binding['ref']['step_id'] for binding in self.step.get('bindings', {}).values()
-                        if binding.get('ref', {}).get('source') == 'step'}
-        if not dependencies:
+        self.result_generation += 1
+        generation = self.result_generation
+        if self.results is None:
+            self.results = ui.column().classes('w-full')
+        scene, environment_id = deepcopy(self.state.scene), self.environment_id()
+        try:
+            inputs = self.input_values()
+        except TaskError as exc:
+            if exc.code in {'FORM_INVALID', 'SCHEMA_MISMATCH'}:
+                return  # Keep the incomplete input draft until submit-time validation.
+            raise
+        unresolved = {key: binding for key, binding in self.step.get('bindings', {}).items() if key not in inputs}
+        sources = await self.controller.dependency_sources({**self.step, 'bindings': unresolved}, environment_id, scene)
+        if (generation != self.result_generation or not self.current() or self.results.is_deleted
+                or scene != self.state.scene or environment_id != self.environment_id()):
             return
-        rows = await self.controller.call('run.list', task_id=self.step['task_id'])
-        if not self.current():
-            return
-        details = []
-        for row in rows:
-            run = await self.controller.call('run.get', run_id=row['run_id'])
-            if not self.current():
-                return
-            if run['environment_id'] == self.environment_id():
-                details.append(run)
-        rows = details
-        choices = {row['run_id']: f"{row.get('started_at') or '尚未开始'} · {row['run_id'][:8]}" for row in rows}
-        selected = self.state.source_run_id
-        if selected not in choices:
-            selected = None
-            self.state.source_run_id, self.state.source_paths = None, {}
-        with ui.row().classes('w-full items-center gap-2'):
-            self.results = ui.select({'': '请选择来源运行', **choices}, value=selected or '',
-                                     label='前序结果来源').props('dense outlined options-dense').classes('flex-1 min-w-0')
-        paths_host = ui.column().classes('w-full')
-
-        async def choose(event):
-            if not self.current():
-                return
-            self.state.source_run_id = event.value or None
-            self.state.source_paths = {}
-            await render_paths()
-
-        async def render_paths():
-            paths_host.clear()
-            run_id = self.state.source_run_id
-            if not run_id:
-                return
-            run = await self.controller.call('run.get', run_id=run_id)
-            if not self.current() or self.state.source_run_id != run_id or paths_host.is_deleted:
-                return
-            with paths_host:
-                for step_id in sorted(dependencies):
-                    attempts = [a for a in run.get('attempts', []) if a['step_id'] == step_id
-                                and a['valid'] and a['status'] == 'SUCCEEDED' and a.get('execution_path')]
-                    paths = list(dict.fromkeys(a['execution_path'] for a in attempts))
-                    if len(paths) == 1:
-                        self.state.source_paths[step_id] = paths[0]
-                    elif len(paths) > 1:
-                        previous = self.state.source_paths.get(step_id)
-                        if previous not in paths:
-                            self.state.source_paths.pop(step_id, None)
-                            previous = None
-                        control = ui.select({path: path for path in paths}, value=previous,
-                                            label='结果实例 · ' + step_id[:8]).props(
-                            'dense outlined').classes('w-full')
-                        control.on_value_change(lambda event, sid=step_id: self.state.source_paths.update({sid: event.value}))
-
-        self.results.on_value_change(choose)
-        await render_paths()
+        self.results.clear()
+        with self.results:
+            for step_id, source in sources.items():
+                candidates = source['candidates']
+                selected = self.state.result_sources.get(step_id)
+                index = next((i for i, candidate in enumerate(candidates)
+                              if selected and candidate['run_id'] == selected.get('run_id')
+                              and candidate['execution_path'] == selected.get('execution_path')), None)
+                if index is None:
+                    self.state.result_sources.pop(step_id, None)
+                if len(candidates) == 1:
+                    ui.label(source['name'] + '：自动使用前序成功结果').classes('text-sm text-gray-500')
+                elif not candidates:
+                    ui.label(source['name'] + '：尚无可用结果，请先调试该步骤或填写依赖值').classes('text-sm text-warning')
+                else:
+                    control = ui.select({i: c['label'] for i, c in enumerate(candidates)}, value=index,
+                                        label=source['name'] + '：请选择结果').props('dense outlined').classes('w-full')
+                    def choose(event, sid=step_id, choices=candidates):
+                        if (self.current() and generation == self.result_generation
+                                and scene == self.state.scene and environment_id == self.environment_id()):
+                            if event.value is None:
+                                self.state.result_sources.pop(sid, None)
+                            else:
+                                self.state.result_sources[sid] = choices[event.value]
+                    control.on_value_change(choose)

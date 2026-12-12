@@ -3,13 +3,68 @@ import json
 import tempfile
 import unittest
 from taskweave.application.service import Application
+from tests._core_fixture import CoreFixture
 from taskweave.core.validation import TaskError
 from taskweave.desktop.controller import DesktopController
-from taskweave.desktop.dependencies import result_fields
-from taskweave.infrastructure.storage import uid
+from taskweave.presentation.result_fields import result_fields
+from taskweave.infrastructure.sqlite_storage import uid
 
 
 class RuntimeInputs(unittest.TestCase):
+    def test_failed_trial_allows_environment_correction_without_app_restart(self):
+        with tempfile.TemporaryDirectory() as home, Application(home) as app:
+            env = app.environments.save('database', {'connection_ready': False})['environment_id']
+            task = app.tasks.create('connection recovery')['task_id']
+            step = app.steps.save(task, {
+                'input_schema': {'type': 'object', 'properties': {'connection_ready': {'type': 'boolean'}}},
+                'step_content': 'async def run(ctx, inputs):\n    if not inputs["connection_ready"]:\n        raise ValueError("connection failed")\n    return ctx.result(data={"connected": True})'})
+            first = app.trial_step(step['step_id'], {}, uid(), env)
+            failed = app.coordinator.wait(first['run_id'])
+            self.assertEqual(failed['status'], 'FAILED')
+            self.assertTrue(app.coordinator.describe_run(first['run_id'])['can_end'])
+            app.environments.save('database', {'connection_ready': True}, environment_id=env)
+            with self.assertRaises(TaskError) as changed:
+                app.coordinator.start(first['run_id'], uid(), retry_step_id=step['step_id'])
+            self.assertEqual(changed.exception.code, 'ENVIRONMENT_CHANGED')
+            second = app.trial_step(step['step_id'], {}, uid(), env)
+            succeeded = app.coordinator.wait(second['run_id'])
+            self.assertEqual(succeeded['status'], 'SUCCEEDED', succeeded['attempts'])
+            self.assertEqual(app.repositories.results.read_output(second['run_id'], step['step_id']), {'connected': True})
+            self.assertEqual(app.repositories.runs.run(first['run_id'])['status'], 'FAILED')
+            self.assertEqual(len(app.coordinator.describe_run(first['run_id'])['attempts']), 1)
+
+    def test_end_failed_instance_releases_environment_before_save(self):
+        with tempfile.TemporaryDirectory() as home, Application(home) as app:
+            env = app.environments.save('database', {'connection_ready': False})['environment_id']
+            task = app.tasks.create('end failed instance')['task_id']
+            step = app.steps.save(task, {
+                'step_content': 'async def run(ctx, inputs):\n    raise ValueError("connection failed")'})
+            run = app.trial_step(step['step_id'], {}, uid(), env)
+            app.coordinator.wait(run['run_id'])
+            app.dispatch('instance.end', {'instance_type': 'trial', 'owner_id': run['run_id']})
+            ended = app.coordinator.describe_run(run['run_id'])
+            self.assertEqual(ended['status'], 'CANCELLED')
+            self.assertFalse(ended['can_end'])
+            self.assertFalse(app.coordinator.runs.runtime_lease(run['run_id']))
+            app.environments.save('database', {'connection_ready': True}, environment_id=env)
+            self.assertEqual(app.environments.get(env)[0], {'connection_ready': True})
+
+    def test_paused_run_still_protects_environment_from_changes(self):
+        with tempfile.TemporaryDirectory() as home, Application(home) as app:
+            env = app.environments.save('database', {'connection_ready': True})['environment_id']
+            task = app.tasks.create('active environment')['task_id']
+            for name in ['first', 'second']:
+                step = app.steps.save(task, {'name': name,
+                    'step_content': 'async def run(ctx, inputs):\n    return ctx.result(data={})'})
+                app.confirm_step_manual(step['step_id'], step['content_hash'])
+            run = app.create_run(task, environment_id=env)
+            app.coordinator.start(run['run_id'], uid(), mode='NEXT')
+            self.assertEqual(app.coordinator.wait(run['run_id'])['status'], 'PAUSED')
+            with self.assertRaises(TaskError) as locked:
+                app.environments.save('database', {'connection_ready': False}, environment_id=env)
+            self.assertEqual(locked.exception.code, 'ENVIRONMENT_LOCKED')
+            self.assertEqual(app.environments.get(env)[0], {'connection_ready': True})
+
     def test_single_trial_explicit_inputs_override_step_defaults(self):
         with tempfile.TemporaryDirectory() as home, Application(home) as app:
             env = app.environments.save('local', {'refresh': False, 'number': 9})['environment_id']
@@ -30,7 +85,7 @@ class RuntimeInputs(unittest.TestCase):
                     run = app.trial_step(step['step_id'], supplied, command, env, continue_session=True)
                     done = app.coordinator.wait(run['run_id'])
                     self.assertEqual(done['status'], 'SUCCEEDED', done['attempts'])
-                    self.assertEqual(app.repo.read_output(run['run_id'], step['step_id']), expected)
+                    self.assertEqual(app.repositories.results.read_output(run['run_id'], step['step_id']), expected)
                     self.assertEqual(json.loads(done['attempts'][0]['input_summary_json']), expected)
                     self.assertEqual(app.trial_step(step['step_id'], supplied, command, env)['run_id'], run['run_id'])
 
@@ -98,9 +153,9 @@ class RuntimeInputs(unittest.TestCase):
             self.assertEqual(app.runs.input_values(run['run_id'])['task']['org'], 'current')
 
     def setup_task(self, app):
-        task=app.repo.create_task('human inputs',{'type':'object','properties':{'org':{'type':'string'}},'required':['org']})['task_id']
-        first=app.repo.save_step(task,{'name':'first','step_content':'async def run(ctx, inputs):\n    return ctx.result(data={"org": inputs["org"]})'})
-        second=app.repo.save_step(task,{'name':'second','input_schema':{'type':'object','properties':{'number':{'type':'integer'}},'required':['number']},'step_content':'async def run(ctx, inputs):\n    return ctx.result(data={"number": inputs["number"], "org":inputs["org"]})'})
+        task=app.repositories.tasks.create_task('human inputs',{'type':'object','properties':{'org':{'type':'string'}},'required':['org']})['task_id']
+        first=app.repositories.steps.save_step(task,{'name':'first','step_content':'async def run(ctx, inputs):\n    return ctx.result(data={"org": inputs["org"]})'})
+        second=app.repositories.steps.save_step(task,{'name':'second','input_schema':{'type':'object','properties':{'number':{'type':'integer'}},'required':['number']},'step_content':'async def run(ctx, inputs):\n    return ctx.result(data={"number": inputs["number"], "org":inputs["org"]})'})
         for step in [first,second]:
             app.confirm_step_manual(step['step_id'],step['content_hash'])
         return task,first,second
@@ -132,8 +187,8 @@ class RuntimeInputs(unittest.TestCase):
             app.coordinator.start(run['run_id'],uid(),mode='UNTIL',target_step_id=second['step_id'])
             self.assertEqual(app.coordinator.wait(run['run_id'])['status'],'SUCCEEDED')
             self.assertEqual(app.coordinator.process.pid,pid)
-            self.assertEqual(app.repo.read_output(run['run_id'],second['step_id']),{'number':8,'org':'one'})
-            self.assertEqual(len(app.repo.run_details(run['run_id'])['attempts']),2)
+            self.assertEqual(app.repositories.results.read_output(run['run_id'],second['step_id']),{'number':8,'org':'one'})
+            self.assertEqual(len(app.repositories.runs.run_details(run['run_id'])['attempts']),2)
             app.coordinator.restart(run['run_id'],uid(),second['step_id'],start_step_id=second['step_id'])
             partial=app.coordinator.wait(run['run_id'])
             self.assertEqual(partial['status'],'PAUSED')
@@ -142,13 +197,13 @@ class RuntimeInputs(unittest.TestCase):
             app.coordinator.restart(run['run_id'],uid(),second['step_id'])
             restarted=app.coordinator.wait(run['run_id'])
             self.assertEqual(restarted['status'],'PAUSED')
-            self.assertEqual(json.loads(restarted['request_json'])['waiting_input']['scope'],'step')
-            self.assertNotIn('step_inputs',json.loads(restarted['request_json']))
+            self.assertEqual(json.loads(restarted['request_json'])['waiting_input']['scope'],'task')
+            self.assertEqual(json.loads(restarted['request_json'])['step_inputs'], {})
 
     def test_bound_required_result_is_not_requested_as_manual_input(self):
         with tempfile.TemporaryDirectory() as home, Application(home) as app:
             task,first,second=self.setup_task(app)
-            second=app.repo.save_step(task,{**second,
+            second=app.repositories.steps.save_step(task,{**second,
                 'input_schema':{'type':'object','properties':{'number':{'type':'integer'},'id':{'type':'string'}},'required':['number','id']},
                 'bindings':{'id':{'ref':{'source':'step','step_id':first['step_id'],'pointer':'/org'}}}},second['step_id'],second['content_hash'])
             app.confirm_step_manual(second['step_id'],second['content_hash'])
@@ -170,7 +225,7 @@ class RuntimeInputs(unittest.TestCase):
             run=app.trial_flow(second['step_id'],{'org':'trial'},command,step_inputs={second['step_id']:{'number':5}})
             done=app.coordinator.wait(run['run_id'])
             self.assertEqual(done['status'],'SUCCEEDED',done)
-            self.assertEqual(app.repo.read_output(run['run_id'],second['step_id']),{'number':5,'org':'trial'})
+            self.assertEqual(app.repositories.results.read_output(run['run_id'],second['step_id']),{'number':5,'org':'trial'})
             repeated=app.trial_flow(second['step_id'],{'org':'trial'},command,step_inputs={second['step_id']:{'number':5}})
             self.assertEqual(repeated['run_id'],run['run_id'])
 
@@ -180,22 +235,22 @@ class RuntimeInputs(unittest.TestCase):
         self.assertEqual(fields['/items/0']['type'],'integer')
         self.assertEqual(len(result_fields(dict.fromkeys(range(200),'x'),limit=8)),8)
         with tempfile.TemporaryDirectory() as home, Application(home) as app:
-            task=app.repo.create_task('dependency')['task_id']
-            first=app.repo.save_step(task,{'step_content':'async def run(ctx, inputs):\n    return ctx.result(data={"image_base64":"observed"})'})
+            task=app.repositories.tasks.create_task('dependency')['task_id']
+            first=app.repositories.steps.save_step(task,{'step_content':'async def run(ctx, inputs):\n    return ctx.result(data={"image_base64":"observed"})'})
             run=app.trial_step(first['step_id'],{},uid())
             app.coordinator.wait(run['run_id'])
             controller=DesktopController(app)
             self.assertEqual(asyncio.run(controller.previous_result(task,first['step_id'])),{'image_base64':'observed'})
-            second=app.repo.save_step(task,{'input_schema':{'type':'object','properties':{'image_base64':{'type':'string'}},'required':['image_base64']},'bindings':{'image_base64':{'ref':{'source':'step','step_id':first['step_id'],'output':'data','pointer':'/image_base64'}}},'step_content':'async def run(ctx, inputs):\n    return ctx.result(data=inputs)'})
+            second=app.repositories.steps.save_step(task,{'input_schema':{'type':'object','properties':{'image_base64':{'type':'string'}},'required':['image_base64']},'bindings':{'image_base64':{'ref':{'source':'step','step_id':first['step_id'],'output':'data','pointer':'/image_base64'}}},'step_content':'async def run(ctx, inputs):\n    return ctx.result(data=inputs)'})
             current=asyncio.run(controller.trial(second,{}))
             self.assertEqual(app.coordinator.wait(current['run_id'])['status'],'SUCCEEDED')
-            self.assertEqual(app.repo.read_output(current['run_id'],second['step_id'])['image_base64'],'observed')
+            self.assertEqual(app.repositories.results.read_output(current['run_id'],second['step_id'])['image_base64'],'observed')
 
     def test_partial_restart_preserves_prefix_and_clears_suffix(self):
         with tempfile.TemporaryDirectory() as home, Application(home) as app:
-            task = app.repo.create_task('rerun')['task_id']
-            steps = [app.repo.save_step(task, {'name':str(i), 'step_content':f'async def run(ctx, inputs):\n    return ctx.result(data={{"value":{i}}})'}) for i in range(3)]
-            env = app.repo.save_environment('other', {'x':'y'})['environment_id']
+            task = app.repositories.tasks.create_task('rerun')['task_id']
+            steps = [app.repositories.steps.save_step(task, {'name':str(i), 'step_content':f'async def run(ctx, inputs):\n    return ctx.result(data={{"value":{i}}})'}) for i in range(3)]
+            env = app.repositories.environments.save_environment('other', {'x':'y'})['environment_id']
             for step in steps:
                 app.confirm_step_manual(step['step_id'], step['content_hash'])
             run = app.create_run(task, environment_id=env)
@@ -210,20 +265,20 @@ class RuntimeInputs(unittest.TestCase):
             self.assertEqual(updated['attempts'][0]['attempt_id'], prefix)
             self.assertEqual(app.coordinator.process.pid, worker_pid)
             self.assertEqual(len(updated['attempts']), 2)
-            self.assertEqual(app.repo.read_output(rid, steps[0]['step_id']), {'value':0})
+            self.assertEqual(app.repositories.results.read_output(rid, steps[0]['step_id']), {'value':0})
             with self.assertRaises(TaskError):
-                app.repo.read_output(rid, steps[2]['step_id'])
+                app.repositories.results.read_output(rid, steps[2]['step_id'])
             app.coordinator.restart(rid, command, steps[1]['step_id'], start_step_id=steps[1]['step_id'])
             self.assertEqual(len(app.coordinator.wait(rid)['attempts']), 2)
             app.coordinator.control(rid, uid(), 'abandon')
-            app.repo.save_environment('updated', {'x':'z'}, environment_id=env)
-            self.assertTrue(all(s['validation_state']=='VALIDATED' for s in app.repo.steps(task)))
+            app.repositories.environments.save_environment('updated', {'x':'z'}, environment_id=env)
+            self.assertTrue(all(s['validation_state']=='VALIDATED' for s in app.repositories.steps.steps(task)))
 
     def test_flow_repair_feedback_uses_this_failed_run(self):
         with tempfile.TemporaryDirectory() as home, Application(home) as app:
-            task = app.repo.create_task('flow feedback')['task_id']
-            app.repo.save_step(task, {'name':'open', 'step_content':'async def run(ctx, inputs):\n    return ctx.result(data={"opened":True})'})
-            second = app.repo.save_step(task, {'name':'fail', 'step_content':'async def run(ctx, inputs):\n    raise ValueError("THIS_FLOW_FAILURE")'})
+            task = app.repositories.tasks.create_task('flow feedback')['task_id']
+            app.repositories.steps.save_step(task, {'name':'open', 'step_content':'async def run(ctx, inputs):\n    return ctx.result(data={"opened":True})'})
+            second = app.repositories.steps.save_step(task, {'name':'fail', 'step_content':'async def run(ctx, inputs):\n    raise ValueError("THIS_FLOW_FAILURE")'})
             run = app.trial_flow(second['step_id'], {}, uid())
             failed = app.coordinator.wait(run['run_id'])
             self.assertEqual(failed['status'], 'FAILED')
@@ -233,8 +288,8 @@ class RuntimeInputs(unittest.TestCase):
 
     def test_delete_one_execution_preserves_task_and_other_results(self):
         with tempfile.TemporaryDirectory() as home, Application(home) as app:
-            task=app.repo.create_task('delete run')['task_id']
-            step=app.repo.save_step(task, {'step_content':'async def run(ctx, inputs):\n    return ctx.result(data={"value":1})'})
+            task=app.repositories.tasks.create_task('delete run')['task_id']
+            step=app.repositories.steps.save_step(task, {'step_content':'async def run(ctx, inputs):\n    return ctx.result(data={"value":1})'})
             app.confirm_step_manual(step['step_id'],step['content_hash'])
             runs=[]
             for _ in range(2):
@@ -244,9 +299,9 @@ class RuntimeInputs(unittest.TestCase):
                 app.coordinator.control(run['run_id'],uid(),'abandon')
                 runs.append(run['run_id'])
             app.dispatch('run.delete',{'run_id':runs[0]})
-            self.assertFalse(app.repo.query('SELECT 1 FROM task_runs WHERE run_id=?',(runs[0],)))
-            self.assertEqual(app.repo.read_output(runs[1],step['step_id']), {'value':1})
-            self.assertEqual(app.repo.task(task)['name'], 'delete run')
+            self.assertFalse(app.storage.query('SELECT 1 FROM task_runs WHERE run_id=?',(runs[0],)))
+            self.assertEqual(app.repositories.results.read_output(runs[1],step['step_id']), {'value':1})
+            self.assertEqual(app.repositories.tasks.task(task)['name'], 'delete run')
 
     def test_pending_popup_reads_local_inputs_not_public_summary(self):
         from unittest.mock import MagicMock, patch
@@ -284,11 +339,11 @@ class RuntimeInputs(unittest.TestCase):
     def test_combined_first_inputs_and_default_environment_persistence(self):
         with tempfile.TemporaryDirectory() as home, Application(home) as app:
             controller=DesktopController(app)
-            env=app.repo.save_environment('uat',{})['environment_id']
+            env=app.repositories.environments.save_environment('uat',{})['environment_id']
             asyncio.run(controller.set_default_environment(env))
             self.assertEqual(asyncio.run(DesktopController(app).default_environment()),env)
-            task=app.repo.create_task('combined',{'type':'object','properties':{'org':{'type':'string'}},'required':['org']})['task_id']
-            step=app.repo.save_step(task,{'input_schema':{'type':'object','properties':{'first':{'type':'integer'}},'required':['first']},'step_content':'async def run(ctx, inputs):\n    return ctx.result(data=inputs)'})
+            task=app.repositories.tasks.create_task('combined',{'type':'object','properties':{'org':{'type':'string'}},'required':['org']})['task_id']
+            step=app.repositories.steps.save_step(task,{'input_schema':{'type':'object','properties':{'first':{'type':'integer'}},'required':['first']},'step_content':'async def run(ctx, inputs):\n    return ctx.result(data=inputs)'})
             app.confirm_step_manual(step['step_id'],step['content_hash'])
             run=app.create_run(task,defer_inputs=True)
             app.coordinator.start(run['run_id'],uid())
@@ -298,4 +353,47 @@ class RuntimeInputs(unittest.TestCase):
             app.coordinator.start(run['run_id'],uid())
             done=app.coordinator.wait(run['run_id'])
             self.assertEqual(done['status'],'SUCCEEDED')
-            self.assertEqual(app.repo.read_output(run['run_id'],step['step_id']), {'org':'one','first':7})
+            self.assertEqual(app.repositories.results.read_output(run['run_id'],step['step_id']), {'org':'one','first':7})
+
+
+class ExecutionPrefillTests(CoreFixture):
+    def make_run(self, supplied=None):
+        task = self.task()
+        step = self.step(task, input_schema={'type': 'object', 'properties': {'value': {'type': 'string'}}, 'required': ['value']})
+        self.app.confirm_step_manual(step['step_id'], step['content_hash'])
+        run = self.app.runs.create(task, defer_inputs=True, step_inputs={step['step_id']: supplied or {}})
+        return run['run_id'], step['step_id']
+
+    def test_saved_prefills_replace_clear_and_survive_restart(self):
+        rid, sid = self.make_run({'value': 'old'})
+        self.app.runs.save_prefills(rid, uid(), {}, {sid: {'value': 'new'}})
+        self.assertEqual(self.app.runs.prefills(rid)['steps'][sid], {'value': 'new'})
+        self.app.runs.start(rid, uid())
+        self.assertEqual(self.app.runs.wait(rid)['status'], 'SUCCEEDED')
+        self.app.runs.restart(rid, uid(), sid)
+        self.assertEqual(self.app.runs.wait(rid)['status'], 'SUCCEEDED')
+        self.assertEqual(self.app.runs.output(rid, sid), {'value': 'new'})
+        self.app.runs.save_prefills(rid, uid(), {}, {})
+        self.app.runs.restart(rid, uid(), sid)
+        self.assertEqual(self.app.runs.wait(rid)['status'], 'PAUSED')
+        self.assertEqual(self.app.runs.prefills(rid)['steps'], {})
+
+    def test_temporary_input_is_requested_again_after_restart(self):
+        rid, sid = self.make_run()
+        self.app.runs.start(rid, uid())
+        self.assertEqual(self.app.runs.wait(rid)['status'], 'PAUSED')
+        self.app.runs.provide_inputs(rid, uid(), {'value': 'temporary'})
+        self.app.runs.start(rid, uid())
+        self.assertEqual(self.app.runs.wait(rid)['status'], 'SUCCEEDED')
+        self.app.runs.restart(rid, uid(), sid)
+        self.assertEqual(self.app.runs.wait(rid)['status'], 'PAUSED')
+
+    def test_saved_prefills_survive_application_reopen(self):
+        rid, sid = self.make_run()
+        self.app.runs.save_prefills(rid, uid(), {}, {sid: {'value': 'persisted'}})
+        self.app.close()
+        self.app = Application(self.home, registry_factory='tests._plugin_fixture:build_registry')
+        self.assertEqual(self.app.runs.prefills(rid), {'task': {}, 'steps': {sid: {'value': 'persisted'}}})
+        self.app.runs.start(rid, uid())
+        self.assertEqual(self.app.runs.wait(rid)['status'], 'SUCCEEDED')
+        self.assertEqual(self.app.runs.output(rid, sid), {'value': 'persisted'})

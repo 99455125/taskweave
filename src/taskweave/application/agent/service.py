@@ -13,7 +13,7 @@ from taskweave.core.agent_ports import AgentRecords
 from taskweave.core.validation import TaskError, fingerprint, validate
 
 
-LOCAL_EXECUTION = frozenset({"run.create", "step.confirm", "step.confirm.manual", "task.flow.confirm", "sequence.start"})
+LOCAL_EXECUTION = frozenset({"run.create", "step.confirm", "step.confirm.manual", "sequence.start"})
 REPLAYABLE = frozenset({"step.trial", "step.trial.flow", "run.start", "run.inputs", "run.restart",
                         "run.control", "run.reconcile", "sequence.start"})
 COMMAND_OPERATIONS = (REPLAYABLE - {"sequence.start"}) | {
@@ -27,7 +27,7 @@ def mutation_summary(result):
         return result
     names = ("task_id", "step_id", "run_id", "sequence_id", "sequence_run_id", "plan_id", "generation_id",
              "context_id", "attempt_id", "content_hash", "definition_hash", "revision", "name", "status",
-             "validation_state", "validation_source", "flow_validation_state", "valid", "diagnostics",
+             "validation_state", "validation_source", "valid", "diagnostics",
              "deleted", "command_id", "requested", "decision")
     selected = fields(result, names)
     return selected or result

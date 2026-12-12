@@ -38,3 +38,8 @@ legacy/smart_excel/test_file/
 
 # Local AI agent workspace, not project content
 /.workbuddy-ai/
+
+# Local work products and private working notes
+/tmp/
+/examples/
+/docs/superpowers/

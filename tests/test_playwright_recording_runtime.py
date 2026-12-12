@@ -9,9 +9,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import patch
 from playwright.async_api import async_playwright
 from taskweave.application.service import Application
-from taskweave.infrastructure.storage import uid
+from taskweave.infrastructure.sqlite_storage import uid
 from taskweave.plugins.registry import Registry
-from taskweave_playwright import PlaywrightPlugin, BrowserSession, locate
+from taskweave_playwright import PlaywrightPlugin
+from taskweave_playwright.session import BrowserSession
+from taskweave_playwright.locators import locate
 from taskweave.desktop.contexts import ContextCaptureDraft
 from taskweave.desktop.context_recording import RecordingDraft
 
@@ -72,15 +74,15 @@ class RetainedBrowserRecordingTests(unittest.TestCase):
             reserved.bind(('127.0.0.1',0)); port=reserved.getsockname()[1]
         try:
             with tempfile.TemporaryDirectory() as home, Application(home,registry_factory=f'{__name__}:build_registry') as app:
-                task = app.repo.create_task('真实录制临时任务', {'type':'object','properties':{'recording_test_port':{'type':'integer','default':port}},'required':[]})
+                task = app.repositories.tasks.create_task('真实录制临时任务', {'type':'object','properties':{'recording_test_port':{'type':'integer','default':port}},'required':[]})
                 url=f'http://127.0.0.1:{server.server_port}/' + ('complex' if complex_page else '')
-                step = app.repo.save_step(task['task_id'], {'name':'页面快照兼容录制','capabilities':['playwright.page_open'],
+                step = app.repositories.steps.save_step(task['task_id'], {'name':'页面快照兼容录制','capabilities':['playwright.page_open'],
                     'step_content':f'async def run(ctx, inputs):\n    await ctx.call("playwright.page_open", {{"url": {url!r}}})\n    return ctx.result(data={{}})\n'})
                 params={'step_id':step['step_id'],'provider_id':'playwright.page'}
                 if independent:
                     capture=app.dispatch('context.read',{**params,'request':{'url':url},'include_view':True})
                     self.assertTrue(capture['items']);self.assertTrue(capture['views'])
-                    self.assertEqual(app.repo.list_runs(), [])
+                    self.assertEqual(app.repositories.runs.list_runs(), [])
                 else:
                     run = app.trial_step(step['step_id'], {}, uid())
                     done=app.coordinator.wait(run['run_id']);self.assertEqual(done['status'],'SUCCEEDED',done)
@@ -168,7 +170,7 @@ class RetainedBrowserRecordingTests(unittest.TestCase):
                     with patch.object(app.contexts.contexts,'save_step_context_batch',side_effect=RuntimeError('临时保存失败')):
                         with self.assertRaises(RuntimeError):await recording.persist(save)
                     self.assertTrue(recording.pending)
-                    self.assertEqual(app.repo.list_step_contexts(step['step_id']),[])
+                    self.assertEqual(app.repositories.step_contexts.list_step_contexts(step['step_id']),[])
                     await recording.persist(save)
                     self.assertFalse(recording.pending)
                 asyncio.run(scenario())
@@ -179,7 +181,7 @@ class RetainedBrowserRecordingTests(unittest.TestCase):
                 package=app.export_task(task['task_id'])
                 imported=app.import_task(package)
                 imported_task=imported['task_id']
-                imported_step=app.repo.steps(imported_task)[0]
+                imported_step=app.repositories.steps.steps(imported_task)[0]
                 captures=app.dispatch('context.list',{'step_id':imported_step['step_id']})
                 self.assertEqual(captures[0]['captures'][0]['operation_notes'],'先选择否，再检查选中状态。')
                 self.assertEqual(captures[0]['captures'][0]['send_preview'], complex_page)
@@ -188,7 +190,7 @@ class RetainedBrowserRecordingTests(unittest.TestCase):
                 self.assertEqual(restored['items'], original_capture['items'])
                 self.assertEqual(restored['views'], original_capture['views'])
                 if independent:
-                    self.assertEqual(app.repo.list_runs(), [])
+                    self.assertEqual(app.repositories.runs.list_runs(), [])
                     self.assertTrue(app.dispatch('instance.end',{'instance_type':'step','owner_id':step['step_id']})['ended'])
         finally:
             server.shutdown();server.server_close();thread.join(timeout=2)

@@ -32,7 +32,7 @@ class JsonResultHandler:
 class WordPressPlugin:
     def __init__(self): self.evidence=WriteEvidence()
     def manifest(self):
-        return {'id':'wordpress','api_version':1,'package_version':'0.1.0','core_requires':'>=0.1,<1','dependencies':{},'config_variables':[{'key':'wordpress_'+key,'type':'json' if key in ('ssh','owned_tables','secret_refs') else 'integer' if key in ('max_output_bytes','timeout_seconds','max_transfer_bytes') else 'string','required':key=='site_path','description':'WordPress '+key} for key in CONFIG_KEYS],'context_requests':{'wordpress.site':CONTEXT_INPUT}}
+        return {'id':'wordpress','api_version':1,'package_version':'0.1.0','core_requires':'>=0.0.1,<1','dependencies':{},'config_variables':[{'key':'wordpress_'+key,'type':'json' if key in ('ssh','owned_tables','secret_refs') else 'integer' if key in ('max_output_bytes','timeout_seconds','max_transfer_bytes') else 'string','required':key=='site_path','description':'WordPress '+key} for key in CONFIG_KEYS],'context_requests':{'wordpress.site':CONTEXT_INPUT}}
     def actions(self): return {'wordpress.'+name:WordPressAction(name,self.evidence) for name in DEFINITIONS}
     def tools(self): return {}
     def resource_providers(self): return {'wordpress.site':SiteProvider(self.evidence)}

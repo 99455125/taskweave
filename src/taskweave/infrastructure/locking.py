@@ -9,10 +9,8 @@ class InstanceLock:
         path.parent.mkdir(parents=True, exist_ok=True)
         self.file = path.open("a+b")
         self.file.seek(0)
-        if not self.file.read(1):
-            self.file.write(b"0")
-            self.file.flush()
-        self.file.seek(0)
+        # Windows byte locks are mandatory and may extend past EOF. Do not
+        # read or initialize the locked range before acquiring ownership.
         try:
             if os.name == "nt":
                 import msvcrt

@@ -2,7 +2,6 @@
 
 from typing import Any, Callable, ContextManager, Mapping, Protocol, Sequence
 from taskweave.core.data_contracts import TaskRecord, StepRecord
-from taskweave.core.run_ports import RunQueries, RunEvents, RunLeases, RunWrites, LegacyRunResults
 
 
 class UnitOfWork(Protocol):
@@ -35,11 +34,6 @@ class EnvironmentRepository(Protocol):
     def environment(self, environment_id: str | None) -> tuple[Mapping[str, Any], Mapping[str, str]]: ...
     def list_environments(self) -> Sequence[Mapping[str, Any]]: ...
     def delete_environment(self, environment_id: str) -> Mapping[str, Any]: ...
-
-
-class RunRepository(RunQueries, RunEvents, RunLeases, RunWrites, LegacyRunResults, Protocol):
-    """Compatibility aggregate; new consumers use responsibility-specific ports."""
-
 
 
 class ResultRepository(Protocol):

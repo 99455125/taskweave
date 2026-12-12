@@ -8,7 +8,8 @@ from types import SimpleNamespace
 from unittest.mock import patch
 from taskweave.core.ports import Scope
 from taskweave.core.validation import TaskError
-from taskweave.infrastructure.storage import Results, uid
+from taskweave.infrastructure.storage import Results
+from taskweave.infrastructure.sqlite_storage import uid
 from taskweave.plugins.registry import Registry
 
 
@@ -223,14 +224,14 @@ class ExcelWorkerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as root, Application(home) as app:
             app.configure_plugin('dataset', True)
             app.configure_plugin('excel', True)
-            task = app.repo.create_task('Excel SQL')['task_id']
-            app.repo.update_task(task, name='Excel SQL', input_schema={'type': 'object', 'properties': {'excel_root': {'type': 'string', 'default': root}}})
-            first = app.repo.save_step(task, {'name': '导入', 'capabilities': ['excel.create', 'excel.read'],
+            task = app.repositories.tasks.create_task('Excel SQL')['task_id']
+            app.repositories.tasks.update_task(task, name='Excel SQL', input_schema={'type': 'object', 'properties': {'excel_root': {'type': 'string', 'default': root}}})
+            first = app.repositories.steps.save_step(task, {'name': '导入', 'capabilities': ['excel.create', 'excel.read'],
                 'step_content': 'async def run(ctx, inputs):\n    await ctx.call("excel.create", {"path":"input.xlsx","values":[["name","amount"],["A",12],["A",8],["B",5]]})\n    result=await ctx.call("excel.read", {"path":"input.xlsx"})\n    return ctx.result(data=result)'})
-            second = app.repo.save_step(task, {'name': 'SQL', 'capabilities': ['dataset.query'],
+            second = app.repositories.steps.save_step(task, {'name': 'SQL', 'capabilities': ['dataset.query'],
                 'bindings': {'dataset': {'ref': {'source': 'step', 'step_id': first['step_id'], 'pointer': '/dataset'}}},
                 'step_content': 'async def run(ctx, inputs):\n    ref=await ctx.call("dataset.query", {"sources":{"orders":inputs["dataset"]},"sql":"SELECT name,SUM(amount) AS total FROM orders GROUP BY name ORDER BY name"})\n    return ctx.result(data={"dataset":ref})'})
-            third = app.repo.save_step(task, {'name': '导出', 'capabilities': ['excel.create', 'excel.write', 'excel.read', 'dataset.read'],
+            third = app.repositories.steps.save_step(task, {'name': '导出', 'capabilities': ['excel.create', 'excel.write', 'excel.read', 'dataset.read'],
                 'bindings': {'dataset': {'ref': {'source': 'step', 'step_id': second['step_id'], 'pointer': '/dataset'}}},
                 'step_content': 'async def run(ctx, inputs):\n    await ctx.call("excel.create", {"path":"output.xlsx"})\n    await ctx.call("excel.write", {"path":"output.xlsx","dataset":inputs["dataset"],"overwrite":True})\n    check=await ctx.call("excel.read", {"path":"output.xlsx"})\n    table=await ctx.call("dataset.read", {"dataset":check["dataset"]})\n    return ctx.result(data=table)'})
             for step in (first, second, third):
@@ -239,4 +240,4 @@ class ExcelWorkerTests(unittest.TestCase):
             app.coordinator.start(run['run_id'], uid())
             done = app.coordinator.wait(run['run_id'])
             self.assertEqual(done['status'], 'SUCCEEDED', done['attempts'])
-            self.assertEqual(app.repo.read_output(run['run_id'], third['step_id'])['rows'], [{'name': 'A', 'total': 20}, {'name': 'B', 'total': 5}])
+            self.assertEqual(app.repositories.results.read_output(run['run_id'], third['step_id'])['rows'], [{'name': 'A', 'total': 20}, {'name': 'B', 'total': 5}])

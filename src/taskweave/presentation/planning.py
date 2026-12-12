@@ -241,7 +241,6 @@ class PlanningInteraction:
         current = await self.application.call('plan.get', plan_id=plan['plan_id'])
         copied = await self.application.call('plan.copy', plan_id=plan['plan_id'], expected_revision=current['revision'])
         if self.is_current(origin):
-            self.state.search = ''
             self._select(copied['plan_id'], new_generation=True)
         return copied
 

@@ -104,11 +104,13 @@ class FlowRunner:
         values.update(request.get("step_inputs", {}).get(step["step_id"], {}))
         pending = cursor.get("pending") or {}
         values.update(request.get("instance_inputs", {}).get(pending.get("execution_path"), {}))
-        return automatic_inputs(step["input_schema"], environment, task, values)
+        return automatic_inputs(step["input_schema"], environment, task, values,
+            task_overrides={**request.get('initial_inputs', {}), **request.get('provided_task_inputs', {})})
 
     def _decide(self, run, flow):
         c = self.coordinator
         run_id = run["run_id"]
+        run.update(c.queries.run(run_id))
         previous = c.flow_runs.cursor(run_id)
         try:
             transition = next_action(flow, previous,
@@ -151,7 +153,7 @@ class FlowRunner:
                 return
             c.leases.heartbeat(run["run_id"], now())
 
-    def _wait_interval(self, run_id, step):
+    def _wait_interval(self, run_id, step, *, after_step=False):
         c = self.coordinator
         seconds = step.get("delay_after_previous_seconds", 0)
         prior = c.queries.latest_successful_attempt(run_id)
@@ -165,7 +167,7 @@ class FlowRunner:
             if c.cancel.is_set():
                 c._done(run_id, "CANCELLED")
                 return False
-            if c.pause_requested.is_set() or c.closing:
+            if c.pause_requested.is_set() or c.closing or (after_step and c.single_step_enabled(run_id)):
                 c._done(run_id, "PAUSED")
                 return False
             if time.monotonic() >= heartbeat:
@@ -195,6 +197,7 @@ class FlowRunner:
             c.wait_for_inputs(run, "task", next(iter(steps.values())), task_schema,
                               task_values, task_missing)
             return
+        completed_step = False
         while True:
             if c.cancel.is_set():
                 c._done(run_id, "CANCELLED")
@@ -213,6 +216,9 @@ class FlowRunner:
             if transition["action"] is None:
                 c.leases.heartbeat(run_id, now())
                 continue
+            if completed_step and c.single_step_enabled(run_id):
+                c._done(run_id, "PAUSED")
+                return
             action = transition["action"]
             path = action["execution_path"]
             prior = c.queries.latest_attempt_for_instance(run_id, path)
@@ -237,6 +243,7 @@ class FlowRunner:
                 c.events.event(run_id, "FlowDecisionFailed", {"code": "LOOP_LIMIT_EXCEEDED", "execution_path": path})
                 c._done(run_id, "FAILED")
                 return
+            c.flow_runs.checkpoint(run_id, action["step_id"])
             step = steps[action["step_id"]]
             try:
                 effective = self._inputs(run, step, transition["cursor"])
@@ -247,9 +254,9 @@ class FlowRunner:
             if missing:
                 c.wait_for_inputs(run, "step", step, step["input_schema"], effective, missing, path)
                 return
-            if not self._wait_interval(run_id, step):
+            if not self._wait_interval(run_id, step, after_step=completed_step):
                 return
-            if not c._attempt(run, step, execution_path=path,
+            if not c._attempt(run, step, execution_path=path, after_step=completed_step,
                               input_resolver=lambda current, action_step: self._inputs(current, action_step,
                                                                                          transition["cursor"])):
                 failed_attempt = c.queries.latest_attempt_for_instance(run_id, path)
@@ -266,6 +273,7 @@ class FlowRunner:
             advanced = advance_after_action(flow, transition["cursor"], attempt["attempt_id"])
             if not c.flow_runs.commit_transition(run_id, transition["cursor"], advanced):
                 raise TaskError("FLOW_CURSOR_CONFLICT")
+            completed_step = True
             if trial_target and action["step_id"] == trial_target:
                 c._done(run_id, "SUCCEEDED")
                 return

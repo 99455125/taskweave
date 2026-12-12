@@ -2,6 +2,23 @@
 from copy import deepcopy
 
 from taskweave.presentation.debug import InputScopeDraft
+from taskweave.core.validation import TaskError, automatic_inputs, validate
+
+
+def reusable_startup_values(schema, values, bound=()):
+    """Prefill only values that are still editable and valid in the current form."""
+    kept, omitted = {}, []
+    for field, value in values.items():
+        if field in bound or field not in schema.get("properties", {}):
+            omitted.append(field)
+            continue
+        try:
+            validate({field: value}, schema, partial_object=True)
+        except TaskError:
+            omitted.append(field)
+        else:
+            kept[field] = value
+    return kept, omitted
 
 
 class StartupInputDraft:
@@ -27,6 +44,7 @@ class StartupInputDraft:
 
     def configure(self, task_schema, steps, environment_config, environment_id=None):
         self.environment_id = environment_id
+        self.environment_config = deepcopy(environment_config)
         self.task_schema = deepcopy(task_schema)
         task_properties = {name: spec for name, spec in task_schema.get('properties', {}).items()
             if name not in environment_config or 'default' in spec or name in self.task.edits}
@@ -43,13 +61,16 @@ class StartupInputDraft:
                  (name not in task_schema.get('properties', {}) and name not in environment_config))}
             manual = {**schema, 'properties': properties,
                       'required': [name for name in schema.get('required', []) if name in properties]}
-            self._configure(scope, manual, {})
+            task_defaults = {name: spec['default'] for name, spec in task_schema.get('properties', {}).items() if 'default' in spec}
+            inherited = automatic_inputs(manual, environment_config, task_defaults,
+                task_overrides={name: self.task.raw[name] for name in self.task.edits if name in self.task.raw})
+            self._configure(scope, manual, inherited)
 
     @staticmethod
     def _values(scope):
         # Runtime applies inherited/default values. Only edits belong to this request.
-        data = {'schema': scope.data['schema'], 'raw': deepcopy(scope.edits), 'defaults': {}, 'edits': {}}
-        return InputScopeDraft(data).values(partial=True)
+        data = {'schema': scope.data['schema'], 'raw': deepcopy(scope.edits), 'defaults': {}, 'edits': deepcopy(scope.edits)}
+        return InputScopeDraft(data).values(partial=True, prefill=True)
 
     def task_values(self):
         return self._values(self.task)

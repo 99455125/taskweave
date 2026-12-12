@@ -69,7 +69,7 @@ def image_reference(payload, stored):
     if not isinstance(reference, str):
         raise ValueError('截图需要保存的图片引用或 image_base64')
     for name, value in stored.items():
-        if (name == reference or value.get('result_id') == reference) and value.get('path') and value.get('media_type', '').startswith('image/'):
+        if (name == reference or value.get('result_id') == reference) and (value.get('path') or value.get('kind') == 'file') and value.get('media_type', '').startswith('image/'):
             return {'output': name}
     # Older screenshot data contains a staging UUID, not the persisted result ID.
     import uuid
@@ -77,7 +77,7 @@ def image_reference(payload, stored):
         uuid.UUID(reference)
     except ValueError:
         raise ValueError('未找到本次步骤保存的图片：' + reference) from None
-    images = [name for name, value in stored.items() if value.get('path') and value.get('media_type', '').startswith('image/')]
+    images = [name for name, value in stored.items() if (value.get('path') or value.get('kind') == 'file') and value.get('media_type', '').startswith('image/')]
     if len(images) == 1:
         return {'output': images[0]}
     raise ValueError('图片引用无法唯一匹配；请使用 {output: 文件结果名称}，并保存截图输出')

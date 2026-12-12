@@ -43,7 +43,12 @@ class StepRecord(_StepRecordOptional):
 
 class ExecutionRequest(TypedDict, total=False):
     initial_inputs: dict[str, JSON]
+    provided_task_inputs: dict[str, JSON]
     initial_step_inputs: dict[str, JSON]
+    initial_start_step_id: str
+    single_step: bool
+    flow_checkpoints: dict[str, JSON]
+    instance_inputs: dict[str, JSON]
     step_inputs: dict[str, JSON]
     flow_trial: bool
     environment_hash: str
@@ -57,6 +62,7 @@ class _RunSummaryOptional(TypedDict, total=False):
     sequence_run_id: str | None
     sequence_execution_path: str | None
     can_end: bool
+    single_step: bool
     attempts: list[dict[str, JSON]]
     inputs_json: str
 
@@ -80,6 +86,7 @@ class CommandResult(TypedDict, total=False):
     requested: str
     task_id: str
     deleted_runs: int
+    single_step: bool
 
 
 class _ExecutionCommandOptional(TypedDict, total=False):

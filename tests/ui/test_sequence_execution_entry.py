@@ -20,7 +20,6 @@ class SequenceExecutionEntry(unittest.TestCase):
                 task = app.tasks.create('task')['task_id']
                 step = app.steps.save(task, {'step_content': 'async def run(ctx, inputs):\n    return ctx.result(data={})'})
                 await asyncio.to_thread(app.steps.confirm_manual, step['step_id'], step['content_hash'])
-                app.tasks.confirm_flow(task, app.tasks.definition_hash(task))
                 definition = app.sequences.save(name='combo', input_schema={}, nodes=[{'node_id': 'call', 'task_id': task, 'environment_id': None, 'inputs': {}, 'step_inputs': {}}])
                 host = object.__new__(Workbench)
                 host.controller = DesktopController(app)

@@ -9,7 +9,8 @@ import unittest
 from unittest.mock import AsyncMock
 from playwright.async_api import async_playwright
 from taskweave.plugins.sdk import ContextRecordingCommand
-from taskweave_playwright import PlaywrightPlugin, _live_context_targets
+from taskweave_playwright import PlaywrightPlugin
+from taskweave_playwright.session import _live_context_targets
 
 
 class FixtureHandler(BaseHTTPRequestHandler):
@@ -55,8 +56,8 @@ class PlaywrightCodegenRecordingTests(unittest.IsolatedAsyncioTestCase):
         await self.browser.close()
         from taskweave.application.service import Application
         with tempfile.TemporaryDirectory() as home, Application(home,registry_factory='tests.test_local_codegen:build_registry') as app:
-            task=app.repo.create_task('Persisted real recording')
-            step=app.repo.save_step(task['task_id'],{'name':'Replay','capabilities':list(app.registry.actions),
+            task=app.repositories.tasks.create_task('Persisted real recording')
+            step=app.repositories.steps.save_step(task['task_id'],{'name':'Replay','capabilities':list(app.registry.actions),
                 'input_schema':{'type':'object','properties':{'order_no':{'type':'string'}}}})
             app.contexts.save(step['step_id'],'playwright.page','Real recording','draft',capture['items'])
             source=app.dispatch('step.codegen.sources',{'step_id':step['step_id'],'document':step})[0]

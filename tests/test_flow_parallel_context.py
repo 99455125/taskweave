@@ -2,7 +2,7 @@
 from tests import test_flow_parallel as parallel
 from taskweave.application.service import Application
 from taskweave.core.validation import TaskError
-from taskweave.infrastructure.storage import uid
+from taskweave.infrastructure.sqlite_storage import uid
 
 
 class ParallelContextTests(parallel.ParallelFixture):
@@ -13,7 +13,7 @@ class ParallelContextTests(parallel.ParallelFixture):
 
     def paused_group(self):
         task = self.task()
-        a, a2, b, b2 = [self.confirmed_step(task, capabilities=["demo.echo"]) for _ in range(4)]
+        a, a2, b, b2 = [self.confirmed_step(task, capabilities=["fixture.echo"]) for _ in range(4)]
         self.install_group(task, [("a", [a, a2]), ("b", [b, b2])])
         run = self.app.create_run(task)
         self.app.coordinator.start(run["run_id"], uid(), mode="NEXT")
@@ -30,7 +30,7 @@ class ParallelContextTests(parallel.ParallelFixture):
         for name, step in (("a", a), ("b", b)):
             session = by_owner["/root/choose/" + name]
             path = next(item["execution_path"] for item in session["execution_paths"] if item["step_id"] == step["step_id"])
-            params = {"run_id": run["run_id"], "step_id": step["step_id"], "provider_id": "demo.page"}
+            params = {"run_id": run["run_id"], "step_id": step["step_id"], "provider_id": "fixture.page"}
             result = self.app.dispatch("context.read", {**params, "request": {"role": name}})
             self.assertEqual(result["items"][0]["content"], name)
             targets = self.app.dispatch("context.targets", {**params, "execution_path": path})
@@ -42,7 +42,7 @@ class ParallelContextTests(parallel.ParallelFixture):
 
     def test_branch_recording_lifecycle_protects_parent_run(self):
         task, run, a, _ = self.paused_group()
-        params = {"run_id": run["run_id"], "step_id": a["step_id"], "provider_id": "demo.page"}
+        params = {"run_id": run["run_id"], "step_id": a["step_id"], "provider_id": "fixture.page"}
         started = self.app.dispatch("context.record", {**params, "operation": "start"})
         options = {**params, "recording_id": started["recording_id"], "expected_session_id": started["session_id"]}
         read = self.app.dispatch("context.record", {**options, "operation": "read"})
@@ -61,11 +61,11 @@ class ParallelContextTests(parallel.ParallelFixture):
 
     def test_loop_occurrences_require_current_path_and_reject_stale_session(self):
         task = self.task()
-        tick, after = [self.confirmed_step(task, capabilities=["demo.echo"]) for _ in range(2)]
+        tick, after = [self.confirmed_step(task, capabilities=["fixture.echo"]) for _ in range(2)]
         node = parallel.group(True)
         node["cases"] = node["cases"][:1]
         node["cases"][0]["body"]["children"] = [
-            {"id": "each", "kind": "foreach", "items": parallel.literal([1, 2]),
+            {"id": "each", "kind": "foreach", "name": "列表遍历", "items": parallel.literal([1, 2]),
              "body": parallel.sequence(parallel.action(tick["step_id"]), node_id="each_body")},
             parallel.action(after["step_id"])]
         node["default"]["body"]["children"] = []
@@ -78,7 +78,7 @@ class ParallelContextTests(parallel.ParallelFixture):
         session = self.app.dispatch("run.context.sessions", {"task_id": task})[0]
         path = next(p["execution_path"] for p in session["execution_paths"] if p["step_id"] == tick["step_id"])
         self.assertNotEqual(old_path, path)
-        params = {"run_id": run["run_id"], "step_id": tick["step_id"], "provider_id": "demo.page"}
+        params = {"run_id": run["run_id"], "step_id": tick["step_id"], "provider_id": "fixture.page"}
         for operation in ("context.read", "context.targets"):
             with self.assertRaises(TaskError) as ambiguous:
                 self.app.dispatch(operation, params)
@@ -101,5 +101,5 @@ class ParallelContextTests(parallel.ParallelFixture):
         self.app = Application(self.home, registry_factory="tests.test_context_recording_runtime:build_registry")
         with self.assertRaises(TaskError) as stale:
             self.app.dispatch("context.targets", {"run_id": run["run_id"], "step_id": a["step_id"],
-                "provider_id": "demo.page", "expected_session_id": session["session_id"], "execution_path": path})
+                "provider_id": "fixture.page", "expected_session_id": session["session_id"], "execution_path": path})
         self.assertEqual(stale.exception.code, "CONTEXT_SESSION_CHANGED")

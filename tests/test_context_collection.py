@@ -26,23 +26,23 @@ class ContextCollectionTests(unittest.TestCase):
 
         result = serialize_context_collection(
             ContextCollection(
-                (ContextItem('text', 'application/json', '{}', 'demo.page'),),
-                (ContextView('预览', 'demo.table', {'columns': [], 'rows': []}),),
+                (ContextItem('text', 'application/json', '{}', 'fixture.page'),),
+                (ContextView('预览', 'fixture.table', {'columns': [], 'rows': []}),),
             ),
-            {'demo.table': {'type': 'table'}},
+            {'fixture.table': {'type': 'table'}},
         )
-        self.assertEqual(result['items'][0]['source'], 'demo.page')
-        self.assertEqual(result['views'][0]['renderer'], 'demo.table')
+        self.assertEqual(result['items'][0]['source'], 'fixture.page')
+        self.assertEqual(result['views'][0]['renderer'], 'fixture.table')
 
     def test_rejects_unregistered_renderer_and_duplicate_titles(self):
         from taskweave.core.context_collection import serialize_context_collection
 
         for views in (
             (ContextView('预览', 'missing.table', {}),),
-            (ContextView('重复', 'demo.table', {}), ContextView('重复', 'demo.table', {})),
+            (ContextView('重复', 'fixture.table', {}), ContextView('重复', 'fixture.table', {})),
         ):
             with self.subTest(views=views), self.assertRaises(TaskError):
-                serialize_context_collection(ContextCollection((), views), {'demo.table': {'type': 'table'}})
+                serialize_context_collection(ContextCollection((), views), {'fixture.table': {'type': 'table'}})
 
 
 if __name__ == '__main__':

@@ -73,23 +73,17 @@ def _input_dependencies(bindings):
 
 
 def _context_payload(contexts):
-    """Keep both context body and user-authored metadata intact."""
-    if isinstance(contexts, dict) and isinstance(contexts.get("items"), list):
-        contexts = contexts["items"]
-    return [json.loads(json.dumps(item)) for item in (contexts or [])]
-
-
-def _context_items(contexts):
-    """Return plugin items from either legacy flat evidence or grouped captures."""
-    result=[]
-    for value in contexts:
-        if isinstance(value,dict) and isinstance(value.get('captures'),list):
-            for capture in value['captures']:
-                result.extend(capture.get('items',[]))
-                result.extend(capture.get("preview_items", []))
-        else:
-            result.append(value)
-    return result
+    """Keep capture groups and their authored metadata intact."""
+    if contexts is None:
+        return []
+    if not isinstance(contexts, list) or any(
+        not isinstance(group, dict) or not isinstance(group.get("captures"), list)
+        or any(not isinstance(capture, dict) or not isinstance(capture.get("items"), list)
+               for capture in group["captures"])
+        for group in contexts
+    ):
+        raise TaskError("CONTEXT_INVALID", "步骤编写材料须使用上下文分组及采集项。")
+    return json.loads(json.dumps(contexts))
 
 
 class Authoring:
@@ -225,13 +219,9 @@ class Authoring:
         return {"step_description": text, "step_notes": notes, "expected_hash": expected_hash}
 
     async def _complete(self, messages, tools, contract):
-        """Pass the frozen workspace budget while accepting legacy model fixtures."""
-        try:
-            return await self.model.complete(messages, tools, contract, request_limit_bytes=self.request_limit())
-        except TypeError as exc:
-            if "request_limit_bytes" not in str(exc):
-                raise
-            return await self.model.complete(messages, tools, contract)
+        return await self.model.complete(
+            messages, tools, contract, request_limit_bytes=self.request_limit(),
+        )
 
     async def generate(
         self,
@@ -281,7 +271,13 @@ class Authoring:
                 if tid in selected and tid in self.registry.tools:
                     tools[tid] = self.registry.tools[tid]
         contexts = _context_payload(contexts)
-        if any(c.get("kind") == "image" for c in _context_items(contexts)) and not export_only and not self.model.capabilities().get("images", False):
+        has_images = any(
+            item.get("kind") == "image"
+            for group in contexts
+            for capture in group["captures"]
+            for item in (*capture["items"], *capture.get("preview_items", []))
+        )
+        if has_images and not export_only and not self.model.capabilities().get("images", False):
             raise TaskError("MODEL_IMAGE_UNSUPPORTED")
         available_variables = self._variable_catalog(step, environment_id)
         system = DOMAIN_RULES + "\n" + EXECUTABLE_STEP_RULES + "\n" + (REPAIR_RULES if purpose == "repair" else STEP_CONTENT_RULES) + "\n" + STEP_RESPONSE_RULES

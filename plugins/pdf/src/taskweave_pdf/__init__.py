@@ -35,7 +35,7 @@ class CreatePdf:
 
 class PdfPlugin:
     def manifest(self):
-        return {'id': 'pdf', 'api_version': 1, 'package_version': '0.1.0', 'core_requires': '>=0.1,<1',
+        return {'id': 'pdf', 'api_version': 1, 'package_version': '0.1.0', 'core_requires': '>=0.0.1,<1',
                 'config_variables': [{'key': 'pdf_root', 'type': 'string', 'required': True,
                     'description': '允许创建 PDF 的已有本地目录；输出不得逃逸此目录，目标存在时报错'}]}
 

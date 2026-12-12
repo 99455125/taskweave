@@ -47,21 +47,23 @@ class ExecutionDetailsTests(unittest.TestCase):
         finally:
             client.delete()
 
-    def test_reused_page_polling_survives_dispose_and_preserves_hidden_document(self):
+    def test_page_dispose_unsubscribes_and_ignores_late_events(self):
         async def scenario():
-            details = ExecutionDetails(MagicMock(), ExecutionPageState(), MagicMock(),
-                lambda: 'executions', lambda: 1, *[AsyncMock() for _ in range(6)])
+            unsubscribe = MagicMock()
+            subscribe = MagicMock(return_value=unsubscribe)
+            details = ExecutionDetails(SimpleNamespace(watch_run_changes=subscribe),
+                ExecutionPageState(), MagicMock(), lambda: 'executions', lambda: 1,
+                *[AsyncMock() for _ in range(6)])
             details.refresh = AsyncMock()
-            # Workbench.paint disposes the reusable page before rendering it.
+            details.start_watching()
+            changes = subscribe.call_args.args[0]
+            await changes({('run', 'early')})
+            details.refresh.assert_not_awaited()
+            await details.start_reading()
+            self.assertEqual(details.refresh.await_count, 2)
             details.dispose()
-            await details.poll()
-            details.refresh.assert_awaited_once_with(force=False)
-            details.set_visible(False)
-            details.dispose()
-            await details.poll()
-            self.assertEqual(details.refresh.await_count, 1)
-            details.set_visible(True)
-            await details.poll()
+            unsubscribe.assert_called_once()
+            await changes({('run', 'late')})
             self.assertEqual(details.refresh.await_count, 2)
         asyncio.run(scenario())
 
@@ -111,8 +113,8 @@ class ExecutionDetailsTests(unittest.TestCase):
         from taskweave.application.service import Application
         from taskweave.desktop.controller import DesktopController
         with tempfile.TemporaryDirectory() as home, Application(home) as app:
-            task = app.repo.create_task('stable logs')['task_id']
-            step = app.repo.save_step(task, {'name': 'first',
+            task = app.repositories.tasks.create_task('stable logs')['task_id']
+            step = app.repositories.steps.save_step(task, {'name': 'first',
                 'step_content': 'async def run(ctx, inputs):\n    return ctx.result(data=None)'})
             app.confirm_step_manual(step['step_id'], step['content_hash'])
             a, b = app.create_run(task), app.create_run(task)
@@ -142,7 +144,7 @@ class ExecutionDetailsTests(unittest.TestCase):
                     self.assertFalse(host.visible)
                     self.assertFalse(viewer.allowed())
                     await details.select_run(b['run_id'])
-                    self.assertTrue(viewer.timer.is_deleted)
+                    self.assertFalse(viewer.valid())
                     self.assertIsNot(details._live_logs, viewer)
                     self.assertEqual(details._live_logs.run_id, b['run_id'])
                     tabs = next(el for el in client.elements.values() if isinstance(el, ui.tabs))
@@ -156,25 +158,22 @@ class ExecutionDetailsTests(unittest.TestCase):
             finally:
                 client.delete()
 
-    def test_poll_skips_hidden_and_overlapping_requests(self):
+    def test_hidden_page_catches_up_once_when_resynchronized(self):
         async def scenario():
-            entered, release = asyncio.Event(), asyncio.Event()
-            async def refresh(**kwargs):
-                entered.set()
-                await release.wait()
-            details = ExecutionDetails(AsyncMock(), ExecutionPageState(), MagicMock(),
-                lambda: 'executions', lambda: 1, *[AsyncMock() for _ in range(6)])
-            details.refresh = AsyncMock(side_effect=refresh)
-            details.visible = False
-            await details.poll()
-            details.refresh.assert_not_awaited()
-            details.visible = True
-            pending = asyncio.create_task(details.poll())
-            await entered.wait()
-            await details.poll()
+            subscribe = MagicMock()
+            details = ExecutionDetails(SimpleNamespace(watch_run_changes=subscribe),
+                ExecutionPageState(), MagicMock(), lambda: 'executions', lambda: 1,
+                *[AsyncMock() for _ in range(6)])
+            details.refresh = AsyncMock()
+            details.start_watching()
+            await details.start_reading()
+            changes = subscribe.call_args.args[0]
+            details.set_visible(False)
+            await changes({('run', 'r')})
             self.assertEqual(details.refresh.await_count, 1)
-            release.set()
-            await pending
+            details.set_visible(True)
+            await changes({('resync', '')})
+            self.assertEqual(details.refresh.await_count, 2)
         asyncio.run(scenario())
 
     def test_execution_sections_keep_frozen_snapshot_redacted_inputs_and_attempt_results(self):
@@ -241,6 +240,9 @@ class ExecutionDetailsTests(unittest.TestCase):
             with patch("taskweave.desktop.components.execution_details.ui.tab", side_effect=track_tab), \
                  patch("taskweave.desktop.components.execution_details.ui.tab_panels", side_effect=track_tab_panels):
                 await details.render_rows()
+                self.assertFalse(any('tw-run-frozen-step' in el.classes for el in ui.context.client.elements.values()))
+                await details._show_snapshot(run)
+                await details._show_results(run, json.loads(run['definition_json'])['steps'])
             elements = list(ui.context.client.elements.values())
             self.assertEqual(tab_labels, ["执行进度", "日志", "结果", "输入", "执行快照"])
             result_panel = next(el for el in elements if isinstance(el, ui.tab_panel) and el.props['name'] == 'results')
@@ -294,8 +296,8 @@ class ExecutionDetailsTests(unittest.TestCase):
         from taskweave.desktop.controller import DesktopController
 
         with tempfile.TemporaryDirectory() as home, Application(home) as app:
-            task = app.repo.create_task('确认删除测试')['task_id']
-            step = app.repo.save_step(task, {'name': 'first',
+            task = app.repositories.tasks.create_task('确认删除测试')['task_id']
+            step = app.repositories.steps.save_step(task, {'name': 'first',
                 'step_content': 'async def run(ctx, inputs):\n    return ctx.result(data=None)'})
             app.confirm_step_manual(step['step_id'], step['content_hash'])
             first, second = app.create_run(task), app.create_run(task)
@@ -327,10 +329,10 @@ class ExecutionDetailsTests(unittest.TestCase):
                         await pending
 
                     await decide('取消')
-                    self.assertEqual({row['run_id'] for row in app.repo.list_runs()}, {first['run_id'], second['run_id']})
+                    self.assertEqual({row['run_id'] for row in app.repositories.runs.list_runs()}, {first['run_id'], second['run_id']})
                     self.assertEqual(state.run_id, first['run_id'])
                     await decide('确认删除执行', change_selection=True)
-                    self.assertEqual([row['run_id'] for row in app.repo.list_runs()], [second['run_id']])
+                    self.assertEqual([row['run_id'] for row in app.repositories.runs.list_runs()], [second['run_id']])
                     self.assertEqual(state.run_id, second['run_id'])
                     details.dispose()
             try:
@@ -372,22 +374,6 @@ class ExecutionDetailsTests(unittest.TestCase):
             state.execution_rows.clear.assert_not_called()
 
         asyncio.run(scenario())
-
-
-    def test_dispose_deletes_timers_owned_by_execution_details(self):
-        from types import SimpleNamespace
-
-        details = ExecutionDetails(
-            AsyncMock(), ExecutionPageState(), MagicMock(), lambda: "executions", lambda: 1,
-            AsyncMock(), AsyncMock(), AsyncMock(), AsyncMock(), AsyncMock(), AsyncMock(),
-        )
-        timer = SimpleNamespace(is_deleted=False, delete=MagicMock())
-        details.own_timer(timer)
-        details.dispose()
-        details.dispose()
-
-        timer.delete.assert_called_once_with()
-        self.assertEqual(details.timers, [])
 
 
     def test_selecting_step_only_changes_view_and_never_starts_execution(self):
@@ -574,7 +560,7 @@ class ExecutionDetailsTests(unittest.TestCase):
                 if operation == "run.list": return [run("READY")]
                 if operation == "run.get":
                     get_count += 1
-                    if get_count == 2:
+                    if get_count == 1:
                         old_started.set()
                         await release_old.wait()
                         return run("READY")
@@ -758,7 +744,7 @@ class ExecutionFlowCanvasTests(unittest.TestCase):
         self.addCleanup(javascript.stop)
         self.client = Client(page('/execution-flow-canvas'))
         self.steps = [{'step_id': 'a', 'name': '快照查询'}, {'step_id': 'b', 'name': '快照更新'}]
-        self.run = {'run_id': 'history-run', 'definition_json': json.dumps({'steps': self.steps}),
+        self.run = {'run_id': 'history-run', 'status': 'RUNNING', 'definition_json': json.dumps({'steps': self.steps}),
                     'attempts': [], 'flow_instances': []}
         self.errors, self.results, self.selected = [], [], []
         self.details = ExecutionDetails(SimpleNamespace(), ExecutionPageState(),
@@ -787,6 +773,7 @@ class ExecutionFlowCanvasTests(unittest.TestCase):
             {'attempt_id': 'ok', 'step_id': 'a', 'valid': True, 'status': 'SUCCEEDED'},
             {'attempt_id': 'bad', 'step_id': 'b', 'valid': True, 'status': 'FAILED'}]
         elements = self.render()
+        self.assertIn('已完成 1/2 步', [getattr(e, 'text', '') for e in elements])
         self.assertTrue(any('tw-flow-canvas' in e.classes for e in elements))
         self.assertEqual(sum('tw-flow-connector' in e.classes for e in elements), 3)
         names = [e for e in elements if 'tw-flow-node-title' in e.classes]
@@ -806,6 +793,7 @@ class ExecutionFlowCanvasTests(unittest.TestCase):
         elements = self.render(flow)
         self.assertEqual([e.text for e in elements if 'tw-flow-node-title' in e.classes],
                          ['快照更新', '快照查询'])
+        self.assertIn('当前节点：快照更新', [getattr(e, 'text', '') for e in elements])
 
     def test_failure_highlights_only_reached_edges(self):
         self.run['status'] = 'FAILED'
@@ -819,15 +807,17 @@ class ExecutionFlowCanvasTests(unittest.TestCase):
     def test_round_view_changes_branch_marks_and_keeps_exact_result_and_error_attempts(self):
         from nicegui import ui
         flow = {'version': 2, 'root': {'id': 'root', 'kind': 'sequence', 'children': [{
-            'id': 'each', 'kind': 'foreach', 'items': {'literal': [1, 2]},
+            'id': 'each', 'kind': 'foreach', 'name': '列表遍历', 'items': {'literal': [1, 2]},
             'body': {'id': 'body', 'kind': 'sequence', 'children': [{
-                'id': 'gate', 'kind': 'if', 'cases': [{'id': 'then',
+                'id': 'gate', 'kind': 'if', 'name': '条件分支', 'cases': [{'id': 'then', 'name': '分支 1',
                 'condition': {'op': 'eq', 'left': {'literal': 1}, 'right': {'literal': 1}},
                 'body': {'id': 'yes', 'kind': 'sequence', 'children': [
                     {'id': 'a', 'kind': 'action', 'step_id': 'a'}]}}],
-                'default': {'id': 'else', 'body': {'id': 'no', 'kind': 'sequence', 'children': [
+                'default': {'id': 'else', 'name': '否则', 'body': {'id': 'no', 'kind': 'sequence', 'children': [
                     {'id': 'b', 'kind': 'action', 'step_id': 'b'}]}}}]}}]}}
         self.run['status'] = 'FAILED'
+        self.run['flow_cursor_json'] = json.dumps({'pending': {
+            'node_id': 'b', 'step_id': 'b', 'execution_path': '/root/each/1/body/gate/else/no/b'}})
         self.run['flow_instances'] = [
             {'node_id': 'each', 'kind': 'foreach', 'status': 'RUNNING', 'execution_path': '/root/each',
              'payload_json': '{"items": [1, 2]}'},
@@ -841,6 +831,7 @@ class ExecutionFlowCanvasTests(unittest.TestCase):
             {'attempt_id': 'round-fail', 'step_id': 'b', 'valid': True, 'status': 'FAILED',
              'execution_path': '/root/each/1/body/gate/else/no/b'}]
         elements = self.render(flow)
+        self.assertIn('当前节点：快照更新 · 第 2 轮', [getattr(e, 'text', '') for e in elements])
         selector = next(e for e in elements if isinstance(e, ui.select) and e._props.get('label') == '路径轮次')
         with self.client:
             selector.set_value('/root/each/0')
@@ -877,7 +868,7 @@ class ExecutionFlowCanvasTests(unittest.TestCase):
 
     def test_each_loop_round_result_keeps_its_attempt_identity(self):
         flow = {'version': 2, 'root': {'id': 'root', 'kind': 'sequence', 'children': [{
-            'id': 'repeat', 'kind': 'foreach', 'items': {'literal': [1, 2]},
+            'id': '42', 'kind': 'foreach', 'name': '列表遍历', 'items': {'literal': [1, 2]},
             'body': {'id': 'body', 'kind': 'sequence', 'children': [
                 {'id': 'node-a', 'kind': 'action', 'step_id': 'a'},
                 {'id': 'node-b', 'kind': 'action', 'step_id': 'b'}]}}]}}
@@ -886,8 +877,16 @@ class ExecutionFlowCanvasTests(unittest.TestCase):
             for i in (1, 2)]
         self.run['flow_instances'] = [
             {'kind': 'action', 'node_id': 'a', 'attempt_id': f'round-{i}', 'status': 'SUCCEEDED',
-             'execution_path': f'root/repeat/{i - 1}/a', 'payload_json': '{}'} for i in (1, 2)]
+             'execution_path': f'root/42/{i - 1}/a', 'payload_json': '{}'} for i in (1, 2)]
+        self.run['attempts'].append({'attempt_id': 'invalidated', 'step_id': 'a', 'valid': False, 'status': 'SUCCEEDED'})
+        self.run['flow_cursor_json'] = json.dumps({'pending': {
+            'node_id': 'node-a', 'step_id': 'a', 'execution_path': '/root/42/2/body/node-a'}})
         elements = self.render(flow)
+        texts = [getattr(e, 'text', '') for e in elements]
+        self.assertIn('已完成 2 次动作', texts)
+        self.assertIn('当前节点：快照查询 · 第 3 轮', texts)
+        from nicegui import ui
+        self.assertFalse(any(isinstance(e, ui.linear_progress) for e in elements))
         buttons = [e for e in elements if getattr(e, 'text', '') == '查看本轮结果']
         self.assertEqual(len(buttons), 2)
         for button in buttons:
@@ -897,14 +896,14 @@ class ExecutionFlowCanvasTests(unittest.TestCase):
 
     def test_branch_and_loop_paths_are_read_only_and_round_status_is_explicit(self):
         flow = {'version': 2, 'root': {'id': 'root', 'kind': 'sequence', 'children': [{
-            'id': 'gate', 'kind': 'if', 'cases': [{'id': 'then',
+            'id': 'gate', 'kind': 'if', 'name': '条件分支', 'cases': [{'id': 'then', 'name': '分支 1',
             'condition': {'op': 'eq', 'left': {'literal': 1}, 'right': {'literal': 1}},
             'body': {'id': 'yes', 'kind': 'sequence', 'children': [{
-                'id': 'repeat', 'kind': 'loop', 'mode': 'while', 'max_iterations': 2,
+                'id': 'repeat', 'kind': 'loop', 'name': '条件循环', 'mode': 'while', 'max_iterations': 2,
                 'condition': {'op': 'eq', 'left': {'literal': 1}, 'right': {'literal': 1}},
                 'body': {'id': 'body', 'kind': 'sequence', 'children': [
                     {'id': 'node-a', 'kind': 'action', 'step_id': 'a'}]}}]}}],
-            'default': {'id': 'else', 'body': {'id': 'no', 'kind': 'sequence', 'children': [
+            'default': {'id': 'else', 'name': '否则', 'body': {'id': 'no', 'kind': 'sequence', 'children': [
                 {'id': 'node-b', 'kind': 'action', 'step_id': 'b'}]}}}]}}
         self.run['attempts'] = [
             {'attempt_id': 'round-1', 'step_id': 'a', 'valid': True, 'status': 'SUCCEEDED'},

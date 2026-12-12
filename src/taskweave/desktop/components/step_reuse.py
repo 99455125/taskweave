@@ -5,7 +5,7 @@ import json
 from uuid import uuid4
 from nicegui import ui
 from taskweave.core.validation import TaskError
-from taskweave.core.task_flow import validate_flow, conditional_branches
+from taskweave.core.task_flow import validate_flow
 from taskweave.presentation.flow_editor import find_node
 
 
@@ -32,10 +32,10 @@ def _destination(flow, parent_id, index, names):
         if node['kind'] == 'sequence':
             children = [(child, path) for child in node['children']]
         elif node['kind'] == 'if':
-            children = [(body, [*path, f'分支 {number + 1}' if number < len(node['cases']) else '默认分支'])
-                        for number, (_, body) in enumerate(conditional_branches(node))]
+            children = [(branch['body'], [*path, node['name'], branch['name']])
+                        for branch in [*node['cases'], node['default']]]
         elif node['kind'] in {'loop', 'foreach'}:
-            children = [(node['body'], [*path, '条件循环' if node['kind'] == 'loop' else '列表遍历'])]
+            children = [(node['body'], [*path, node['name']])]
         else:
             children = []
         for child, labels in children:
@@ -44,8 +44,9 @@ def _destination(flow, parent_id, index, names):
                 return found
         return None
     def label(node):
-        return names.get(node.get('step_id'), {'if': '条件分支', 'foreach': '列表遍历',
-                         'loop': '条件循环', 'sequence': '步骤分组'}.get(node['kind'], '步骤'))
+        if node['kind'] in {'if', 'foreach', 'loop'}:
+            return node['name']
+        return names.get(node.get('step_id'), '步骤分组' if node['kind'] == 'sequence' else '步骤')
     children = parent['children']
     previous = label(children[index - 1]) if index else '分组开始'
     following = label(children[index]) if index < len(children) else '分组结束'

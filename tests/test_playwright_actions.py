@@ -6,7 +6,8 @@ from unittest.mock import AsyncMock
 
 from playwright.async_api import async_playwright
 from taskweave.core.validation import TaskError, validate
-from taskweave_playwright import PlaywrightPlugin, _live_context_targets
+from taskweave_playwright import PlaywrightPlugin
+from taskweave_playwright.session import _live_context_targets
 
 
 class PlaywrightActionTests(unittest.IsolatedAsyncioTestCase):

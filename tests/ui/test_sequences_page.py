@@ -16,7 +16,7 @@ from taskweave.desktop.controller import DesktopController
 from taskweave.desktop.pages.sequences import SequencesPage
 from taskweave.desktop.components.sequence_execution import SequenceExecution
 from taskweave.desktop.workbench import Workbench
-from taskweave.infrastructure.storage import uid
+from taskweave.infrastructure.sqlite_storage import uid
 from taskweave.presentation.sequences import SequenceDraft
 
 
@@ -103,14 +103,20 @@ class SequencesPageTests(CoreFixture):
         client = Client(page('/sequence-debug-history'))
         async def scenario():
             runs = [{'sequence_run_id': key, 'sequence_id': owner,
-                     'snapshot': {'name': name, 'mode': mode}, 'status': 'SUCCEEDED',
+                     'snapshot': {'name': name, 'mode': mode, 'nodes': [],
+                                  'flow': {'version': 2, 'root': {'id': 'root', 'kind': 'sequence', 'children': []}}},
+                     'status': 'SUCCEEDED',
                      'created_at': '2026-10-24T00:00:00', 'error_code': None, 'nodes': []}
                     for key, owner, name, mode in [('debug-run', 'current', '当前组合', 'TRIAL'),
                         ('formal-run', 'current', '当前组合', 'EXECUTION'),
                         ('other-run', 'other', '其他组合', 'TRIAL')]]
             with client:
-                editor = SequencesPage(SimpleNamespace(call=AsyncMock(return_value=runs)),
+                async def read(operation, **params):
+                    return runs if operation == 'sequence.run.list' else next(
+                        row for row in runs if row['sequence_run_id'] == params['sequence_run_id'])
+                editor = SequencesPage(SimpleNamespace(call=read),
                     lambda title, cb, **kw: ui.button(title, on_click=cb), AsyncMock(), identity=lambda: 'sequences')
+                editor.active_section = 'debug'
                 editor.draft.sequence_id = 'current'
                 editor.draft.selected_run_id = 'formal-run'
                 editor.progress_area = ui.column()
@@ -151,6 +157,83 @@ class SequencesPageTests(CoreFixture):
                 await callbacks['开始调试']()
                 self.assertFalse(dialog.value)
                 editor.start.assert_awaited_once_with()
+                await editor.launch_dialog()
+                guided_dialog = next(e for e in client.elements.values() if isinstance(e, ui.dialog) and e.value)
+                chooser = next(e for e in guided_dialog.descendants() if e.props.get("label") == "调试方式")
+                self.assertEqual(chooser.value, "auto")
+                chooser.set_value("guided")
+                await callbacks["开始调试"]()
+                editor.start.assert_awaited_with(guided=True)
+        try:
+            asyncio.run(scenario())
+        finally:
+            client.delete()
+
+    def test_cancelled_guided_rerun_keeps_the_existing_launch_draft(self):
+        client = Client(page('/guided-rerun-draft'))
+        async def scenario():
+            with client:
+                editor = SequencesPage(SimpleNamespace(), lambda title, cb, **kw: ui.button(title, on_click=cb),
+                                       AsyncMock(), identity=lambda: 'sequences')
+                editor.draft.launch_inputs_text = '{"draft": true}'
+                schema = {"type": "object", "properties": {"mode": {"enum": ["current"]}}}
+                editor.tasks = [{"task_id": "target", "name": "任务", "input_schema_json": json.dumps(schema)}]
+                editor.draft.add("target")
+                node_id = editor.draft.nodes[0]["node_id"]
+                await editor.launch_dialog(replay={"inputs": {"previous": True}, "snapshot": {
+                    "node_inputs": {node_id: {"mode": "retired"}}, "node_step_inputs": {}}})
+                dialog = next(element for element in client.elements.values() if isinstance(element, ui.dialog) and element.value)
+                previous = next(element for element in dialog.descendants() if element.props.get("label") == "启动输入（JSON 对象）")
+                self.assertEqual(json.loads(previous.value), {"previous": True})
+                previous.set_value('{"changed": true}')
+                self.assertTrue(any("历史输入与当前配置不匹配" in getattr(element, "text", "")
+                                    for element in dialog.descendants()))
+                dialog.close()
+                self.assertEqual(editor.draft.launch_inputs_text, '{"draft": true}')
+                self.assertEqual(editor.startup_drafts, {})
+        try:
+            asyncio.run(scenario())
+        finally:
+            client.delete()
+
+    def test_guided_confirmation_previews_input_and_dispatches_only_displayed_path(self):
+        client = Client(page('/guided-sequence-dialog'))
+        async def scenario():
+            callbacks = {}
+            def button(label, callback, **kwargs):
+                callbacks[label] = callback
+                return ui.button(label, on_click=callback)
+            task_id = self.app.tasks.create("检查订单")["task_id"]
+            self.step(task_id)
+            node = {"node_id": "check", "task_id": task_id, "environment_id": None,
+                    "inputs": {}, "step_inputs": {}}
+            definition = self.app.sequences.save("交接", [node], {})
+            started = await asyncio.to_thread(self.app.sequences.trial, definition["sequence_id"], "guided-ui", {}, guided=True)
+            owner = started["sequence_run_id"]
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                run = self.app.sequences.run_get(owner, projection="progress")
+                if run["status"] == "WAITING_CONFIRMATION":
+                    break
+                await asyncio.sleep(.02)
+            else:
+                self.fail("guided call did not reach confirmation")
+
+            with client:
+                view = SequenceExecution(DesktopController(self.app), button, AsyncMock(),
+                    identity=lambda: owner, tasks=[{"task_id": task_id, "name": "检查订单"}], trial=True)
+                await view.render(run)
+                await callbacks["检查输入并继续"]()
+                member = run["nodes"][0]
+                self.assertEqual(self.app.runs.get(member["run_id"])["attempts"], [])
+                dialog = next(element for element in client.elements.values() if isinstance(element, ui.dialog) and element.value)
+                labels = [getattr(element, "text", "") for element in dialog.descendants()]
+                self.assertIn("任务输入交接", labels)
+                self.assertTrue(any("默认环境" in label for label in labels))
+                await callbacks["运行此任务"]()
+                self.assertFalse(dialog.value)
+                self.assertEqual(self.app.sequences.run_get(owner)["control_command"]["payload"],
+                                 {"execution_paths": [member["execution_path"]]})
         try:
             asyncio.run(scenario())
         finally:
@@ -196,7 +279,7 @@ class SequencesPageTests(CoreFixture):
 
     def test_add_task_previews_real_task_summary_and_confirmation(self):
         task, _ = self._task('已验证任务')
-        other = self.app.repo.create_task('尚无步骤', description='本地未完成任务')['task_id']
+        other = self.app.repositories.tasks.create_task('尚无步骤', description='本地未完成任务')['task_id']
         client = Client(page('/sequence-task-summary'))
         async def scenario():
             with client:
@@ -215,6 +298,40 @@ class SequencesPageTests(CoreFixture):
                 self.assertIn('本地未完成任务', labels())
                 self.assertIn('0 个步骤', labels())
                 self.assertIn('任务待确认', labels())
+        try:
+            asyncio.run(scenario())
+        finally:
+            client.delete()
+
+    def test_clear_runs_requires_confirmation_for_the_open_definition(self):
+        client = Client(page('/sequence-clear-runs'))
+        async def scenario():
+            call = AsyncMock(return_value={'deleted_runs': 2})
+            with client:
+                editor = SequencesPage(SimpleNamespace(call=call),
+                    lambda title, cb, **kw: ui.button(title, on_click=cb),
+                    AsyncMock(), identity=lambda: 'sequences')
+                editor.draft.sequence_id = 'target-definition'
+                editor.draft.name = '目标组合'
+                editor.refresh_progress = AsyncMock()
+
+                async def decide(label):
+                    async def invoke():
+                        with client:
+                            await editor.confirm_clear_runs()
+                    pending = asyncio.create_task(invoke())
+                    await asyncio.sleep(0)
+                    call.assert_not_awaited()
+                    dialog = next(el for el in client.elements.values() if isinstance(el, ui.dialog) and el.value)
+                    control = next(el for el in dialog.descendants() if isinstance(el, ui.button) and el.text == label)
+                    next(event.handler for event in control._event_listeners.values() if event.type == 'click')(None)
+                    await pending
+
+                await decide('取消')
+                call.assert_not_awaited()
+                await decide('确认清理')
+                call.assert_awaited_once_with('sequence.clear_runs', sequence_id='target-definition')
+                editor.refresh_progress.assert_awaited_once()
         try:
             asyncio.run(scenario())
         finally:
@@ -336,7 +453,7 @@ class SequencesPageTests(CoreFixture):
             client.delete()
 
     def _task(self, name):
-        task = self.app.repo.create_task(name, {
+        task = self.app.repositories.tasks.create_task(name, {
             "type": "object", "properties": {"value": {"type": "integer"}},
             "required": ["value"],
         })["task_id"]
@@ -376,6 +493,13 @@ class SequencesPageTests(CoreFixture):
                     raw = next(element for element in client.elements.values()
                                if isinstance(element, ui.expansion) and element.text == "原始数据")
                     self.assertFalse(raw.value)
+                    self.assertFalse(any(isinstance(element, ui.code) for element in raw.descendants()))
+                    from nicegui import background_tasks, core
+                    previous = set(background_tasks.running_tasks)
+                    with patch.object(core, 'loop', asyncio.get_running_loop()):
+                        raw.set_value(True)
+                        while pending := set(background_tasks.running_tasks) - previous:
+                            await asyncio.gather(*pending)
                     raw_code = next(element for element in raw.descendants() if isinstance(element, ui.code))
                     self.assertEqual(json.loads(raw_code.content), await controller.call("run.get", run_id=run["run_id"]))
                     result_button = next(element for element in client.elements.values()
@@ -393,7 +517,7 @@ class SequencesPageTests(CoreFixture):
             client.delete()
 
     def test_child_execution_retains_failed_and_invalid_attempt_details(self):
-        task = self.app.repo.create_task("失败任务", {
+        task = self.app.repositories.tasks.create_task("失败任务", {
             "type": "object", "properties": {"value": {"type": "integer"}}, "required": ["value"]})["task_id"]
         step = self.step(task, source="async def run(ctx, inputs):\n    if inputs['value'] == 0:\n        raise RuntimeError('记录未匹配')\n    return ctx.result(data=inputs)\n",
             bindings={"value": {"ref": {"source": "task", "pointer": "/value"}}},

@@ -8,8 +8,7 @@ CREATE TABLE tasks (
  input_schema_json TEXT NOT NULL DEFAULT '{}', graph_json TEXT NOT NULL,
  ui_layout_json TEXT NOT NULL DEFAULT '{}', lifecycle TEXT NOT NULL DEFAULT 'ACTIVE'
  CHECK(lifecycle IN ('ACTIVE','DELETING')), created_at TEXT NOT NULL, updated_at TEXT NOT NULL
-, sort_order INTEGER NOT NULL DEFAULT 0, is_favorite INTEGER NOT NULL DEFAULT 0 CHECK(is_favorite IN (0,1)), category_id TEXT REFERENCES organization_categories(category_id) ON DELETE SET NULL, flow_validation_state TEXT NOT NULL DEFAULT 'VALIDATED'
- CHECK(flow_validation_state IN ('DRAFT','VALIDATED')), flow_verified_hash TEXT);
+, sort_order INTEGER NOT NULL DEFAULT 0, is_favorite INTEGER NOT NULL DEFAULT 0 CHECK(is_favorite IN (0,1)), category_id TEXT REFERENCES organization_categories(category_id) ON DELETE SET NULL);
 
 CREATE TABLE steps (
  step_id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(task_id),

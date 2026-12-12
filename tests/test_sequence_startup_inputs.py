@@ -69,8 +69,30 @@ class SequenceStartupInputsTests(CoreFixture):
             self.assertIn(error.exception.code, {'INPUT_INVALID', 'SCHEMA_MISMATCH'})
         self.assertEqual(self.app.sequences.run_list(), [])
 
+    def test_partial_node_prefills_can_be_completed_by_combination_mappings(self):
+        schema = {'type': 'object', 'properties': {
+            'ref': {'type': 'string'}, 'label': {'type': 'string'}},
+            'anyOf': [{'required': ['ref']}]}
+        task = self.app.repositories.tasks.create_task('Mapped input', schema)['task_id']
+        step = self.step(task, input_schema=schema)
+        self.app.confirm_step_manual(step['step_id'], step['content_hash'])
+        mapped = {'kind': 'sequence', 'pointer': '/ref'}
+        saved = self.app.sequences.save('Partial prefills', [{
+            'node_id': 'call', 'task_id': task, 'environment_id': None,
+            'inputs': {'ref': mapped}, 'step_inputs': {step['step_id']: {'ref': mapped}},
+        }], schema)
+        run = self.app.sequences.start(
+            saved['sequence_id'], 'partial-mapped', {'ref': 'mapped'},
+            node_inputs={'call': {'label': 'manual task'}},
+            node_step_inputs={'call': {step['step_id']: {'label': 'manual step'}}},
+        )
+        done = self.wait(run['sequence_run_id'])
+        self.assertEqual(done['status'], 'SUCCEEDED', done)
+        self.assertEqual(self.app.runs.output(done['nodes'][0]['run_id'], step['step_id']),
+                         {'ref': 'mapped', 'label': 'manual step'})
+
     def test_task_level_samples_remain_distinct_for_repeated_calls(self):
-        task = self.app.repo.create_task('Task inputs', {'type': 'object', 'properties': {
+        task = self.app.repositories.tasks.create_task('Task inputs', {'type': 'object', 'properties': {
             'value': {'type': 'integer'}}, 'required': ['value']})['task_id']
         step = self.step(task, input_schema={'type': 'object', 'properties': {'value': {'type': 'integer'}},
                                           'required': ['value']},
@@ -89,7 +111,7 @@ class SequenceStartupInputsTests(CoreFixture):
     def test_samples_are_reused_when_a_call_occurs_in_multiple_loop_rounds(self):
         saved, task, sid = self.configured()
         flow = {'version': 2, 'root': {'id': 'root', 'kind': 'sequence', 'children': [
-            {'id': 'each', 'kind': 'foreach', 'items': {'literal': [1, 2]},
+            {'id': 'each', 'kind': 'foreach', 'name': '列表遍历', 'items': {'literal': [1, 2]},
              'body': {'id': 'body', 'kind': 'sequence', 'children': [
                  {'id': 'first', 'kind': 'action', 'step_id': 'first'}]}}]}}
         saved = self.app.sequences.save('Loop samples', saved['nodes'][:1], {'type': 'object'}, flow=flow)

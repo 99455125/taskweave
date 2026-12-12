@@ -8,7 +8,7 @@ from nicegui import ui
 from nicegui.client import Client
 from nicegui.page import page as nice_page
 
-from taskweave.desktop.planning import PlanningPage
+from taskweave.desktop.pages.planning import PlanningPage
 from taskweave.desktop.state import PlanningPageState
 
 
@@ -48,7 +48,7 @@ class PlanningEditorLateCandidateTests(unittest.TestCase):
                 return control
 
             from unittest.mock import patch
-            with patch("taskweave.desktop.planning.ui.select", side_effect=track_select):
+            with patch("taskweave.desktop.pages.planning.ui.select", side_effect=track_select):
                 with root:
                     await page.editor(plan)
                     tabs = next(element for element in root.descendants() if 'tw-task-tabs' in element.classes)
@@ -143,7 +143,7 @@ class PlanningEditorLateCandidateTests(unittest.TestCase):
                 return element
 
             from unittest.mock import patch
-            with patch("taskweave.desktop.planning.ui.input", side_effect=track_input):
+            with patch("taskweave.desktop.pages.planning.ui.input", side_effect=track_input):
                 async def render_plan_a():
                     with root:
                         await page.editor(plans["plan-a"])

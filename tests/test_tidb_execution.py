@@ -2,7 +2,7 @@
 import tempfile
 import unittest
 from taskweave.application.service import Application
-from taskweave.infrastructure.storage import uid
+from taskweave.infrastructure.sqlite_storage import uid
 from tests.tidb_wire_fixture import MySQLFixture
 
 
@@ -11,9 +11,9 @@ class TiDBExecution(unittest.TestCase):
         with MySQLFixture() as database, tempfile.TemporaryDirectory() as home:
             with Application(home) as app:
                 app.configure_plugin('tidb', True)
-                env = app.repo.save_environment('uat', {'tidb_host': '127.0.0.1', 'tidb_port': database.port, 'tidb_username': 'reader', 'tidb_password': 'secret', 'tidb_database': 'uat', 'tidb_tls': False})['environment_id']
-                task = app.repo.create_task('数据库核对')['task_id']
-                step = app.repo.save_step(task, {'capabilities': ['tidb.query'], 'step_content': '''async def run(ctx, inputs):
+                env = app.repositories.environments.save_environment('uat', {'tidb_host': '127.0.0.1', 'tidb_port': database.port, 'tidb_username': 'reader', 'tidb_password': 'secret', 'tidb_database': 'uat', 'tidb_tls': False})['environment_id']
+                task = app.repositories.tasks.create_task('数据库核对')['task_id']
+                step = app.repositories.steps.save_step(task, {'capabilities': ['tidb.query'], 'step_content': '''async def run(ctx, inputs):
     table = await ctx.call("tidb.query", {"sql": "SELECT order_no, status FROM orders WHERE order_no=%s", "params": ["001"], "title": "记录信息"})
     report = {"passed": table["rows"][0]["status"] == "SUBMITTED", "message": "记录核对通过", "tables": [table], "query_info": table["query_info"]}
     return ctx.result(data={"order_no": "001", "verified": report["passed"], "report": report}, views=[{"title": "数据库核对", "renderer": "tidb.verification", "pointer": "/report"}])'''})
@@ -21,11 +21,11 @@ class TiDBExecution(unittest.TestCase):
                 done = app.coordinator.wait(run['run_id'])
                 self.assertEqual(done['status'], 'SUCCEEDED', done)
                 ref = done['results'][0]
-                output = app.repo.read_output(run['run_id'], step['step_id'], 'data', app.registry)
+                output = app.repositories.results.read_output(run['run_id'], step['step_id'], 'data', app.registry)
                 self.assertTrue(output['verified'])
                 self.assertEqual(output['report']['tables'][0]['rows'][0]['order_no'], '001')
             with Application(home) as app:
-                result = app.repo.read_result(ref['result_id'], app.registry)
+                result = app.repositories.results.read_result(ref['result_id'], app.registry)
                 self.assertEqual(result['views'][0]['renderer'], 'tidb.verification')
             self.assertFalse(database.errors, database.errors)
             self.assertIn('START TRANSACTION READ ONLY AS OF TIMESTAMP TIDB_PARSE_TSO(TIDB_CURRENT_TSO())', database.queries)
@@ -196,21 +196,21 @@ class TiDBExecutionTests(unittest.TestCase):
         import tempfile
         from pathlib import Path
         from taskweave.application.service import Application
-        from taskweave.infrastructure.storage import uid
+        from taskweave.infrastructure.sqlite_storage import uid
         from tests.tidb_wire_fixture import MySQLFixture
         with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as root, MySQLFixture() as server, Application(home) as app:
             sql = "INSERT INTO sample(value) VALUES ('中文;a');\nUPDATE sample SET value='b' WHERE id=7;"
             Path(root, 'sample.sql').write_text(sql, encoding='utf-8-sig')
             for plugin in ('file', 'tidb'):
                 app.configure_plugin(plugin, True)
-            task = app.repo.create_task('文件到 SQL 执行')['task_id']
+            task = app.repositories.tasks.create_task('文件到 SQL 执行')['task_id']
             values = {'file_root': root, 'tidb_host': '127.0.0.1', 'tidb_port': server.port,
                       'tidb_database': 'uat', 'tidb_username': 'writer', 'tidb_password': '', 'tidb_tls': False}
             properties = {key: {'type': 'boolean' if type(value) is bool else 'integer' if type(value) is int else 'string', 'default': value} for key, value in values.items()}
-            app.repo.update_task(task, name='文件到 SQL 执行', input_schema={'type': 'object', 'properties': properties})
-            first = app.repo.save_step(task, {'name': '读取完整 SQL', 'capabilities': ['file.read'],
+            app.repositories.tasks.update_task(task, name='文件到 SQL 执行', input_schema={'type': 'object', 'properties': properties})
+            first = app.repositories.steps.save_step(task, {'name': '读取完整 SQL', 'capabilities': ['file.read'],
                 'step_content': 'async def run(ctx, inputs):\n    result = await ctx.call("file.read", {"path":"sample.sql"})\n    return ctx.result(data=result)'})
-            second = app.repo.save_step(task, {'name': '执行 SQL', 'capabilities': ['tidb.execute_sql'],
+            second = app.repositories.steps.save_step(task, {'name': '执行 SQL', 'capabilities': ['tidb.execute_sql'],
                 'input_schema': {'type': 'object', 'properties': {'sql': {'type': 'string'}}, 'required': ['sql']},
                 'bindings': {'sql': {'ref': {'source': 'step', 'step_id': first['step_id'], 'output': 'data', 'pointer': '/content'}}},
                 'step_content': 'async def run(ctx, inputs):\n    result = await ctx.call("tidb.execute_sql", {"sql": inputs["sql"]})\n    return ctx.result(data=result)'})
@@ -220,7 +220,7 @@ class TiDBExecutionTests(unittest.TestCase):
             app.coordinator.start(run['run_id'], uid())
             finished = app.coordinator.wait(run['run_id'])
             self.assertEqual(finished['status'], 'SUCCEEDED', finished['attempts'])
-            saved = app.repo.read_output(run['run_id'], second['step_id'])
+            saved = app.repositories.results.read_output(run['run_id'], second['step_id'])
             self.assertEqual(saved['commit_state'], 'COMMITTED')
             self.assertEqual(saved['statement_count'], 2)
             self.assertIn("INSERT INTO sample(value) VALUES ('中文;a')", server.queries)

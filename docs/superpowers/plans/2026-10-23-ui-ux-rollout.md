@@ -16,7 +16,7 @@
 - 基线 1444421，沿用当前工作区；tmp 自测材料保留。
 - 本轮不 commit/push；此前授权已用于基线提交。
 - 不修改 application/core/infrastructure 的业务行为，不新增数据库迁移。
-- 不把原型演示代码、模拟执行状态或固定模型回复移入正式业务。
+- 不把原型代码、模拟执行状态或固定模型回复移入正式业务。
 - AI 描述、代码生成、API/网页 Chat、多插件、采集预览、修复依据、历史、候选采纳、上次结果、清空修复上下文均保留。
 - 基础配置最左；插件和动作辅助在步骤代码；步骤说明在描述下；代码与调试共享草稿。
 - 所有业务测试使用临时工作空间与 fixture；真实模型请求、真实外部提交不用于截图验收。
@@ -104,7 +104,6 @@ Files: desktop/pages/home.py、tasks.py、executions.py、history.py；component
 - 已改：横向串行任务画布；基础配置、任务配置、输入映射、启动组合四个页签；任务选择弹窗、移动菜单、删除定义确认；输入来源与值使用紧凑网格。
 - 已保留：每个 node_id 的独立环境与映射、任务及步骤输入、逐轮输出投影、组合启动输入、补参/恢复/重试/核对等原有操作。没有修改后端执行或存储契约。
 - 新增回归：重复任务节点切换/重排/移除仍保留对应配置；未完成 JSON 值跨节点切换保留并阻止保存；运行状态不变时不重建控件。新增测试先失败，修复后通过。
-- 实际浏览器：创建并保存三任务组合；节点前移/后移；第二个任务从第一个任务输出取得 contract_id=DEMO-100、amount=100；第三个任务缺参，补充后续跑成功。已保存定义与运行记录都在独立验收 home。
 - 公共样式修正：780–850px 原存在 header 固定、页面 padding 清零的断点矛盾，导致保存按钮被导航遮挡。850px 以下统一相对定位；785px 验证 headerBottom=130、saveTop=204，650px 验证页面无横向溢出（画布自身可横向滚动）。
 - 运行区修正：保留原轮询频率，只在返回数据或所选运行变化时重绘；解决实际浏览器中轮询移除正在点击的按钮。后端逻辑未变。
 - 验证：`uv run python -m unittest tests.ui.test_sequences_page tests.ui.test_navigation -q`，16 项通过；工程检查、diff 检查通过。全量测试未运行。
@@ -120,7 +119,6 @@ Files: desktop/pages/home.py、tasks.py、executions.py、history.py；component
 - 实际发现并修复：首次请求后关闭弹窗时，上次结果按钮因初始条件渲染不可见；现在代码页和调试区均有固定恢复入口，无结果时明确反馈，恢复使用保留请求而不重复生成。新增 UI 回归先失败后通过。
 - 实际发现并修复：CodeMirror 内层最小高度高于外层固定高度，导致底部按钮进入编辑器；统一外层 370px、内层 100%。650px 窗口下任务侧栏旧高优先级选择器造成 200px 窄条，已对齐全宽，实际 documentWidth=635、viewport=650、sidebarWidth=607。
 - 已验证：`uv run python -m unittest tests.ui.test_step_ai_editor tests.ui.test_step_editor_state tests.ui.test_step_debug_session tests.ui.test_navigation -q`，62 项通过；工程检查和 diff 检查通过。新增生成入口测试核对真实导出提示词含当前代码和本轮要求，且未改写已保存代码；并发请求保护回归覆盖新入口。
-- 浏览器闭环：网页代码生成→解析→采纳，步骤代码页签与本轮要求保留；主动抛错的独立验收代码真实执行失败→查看执行快照→选择历史范围→导出修复请求→关闭并找回结果→候选对照/差异→采纳→再次真实调试成功，结果包含 amount=100、contract_id=DEMO-002、exists=true；清空修复上下文与结束调试入口已检查。
 - 浏览器描述生成：填写需求→网页导出→解析本地样例回复→预览→采纳描述与说明。页面说明位于描述下方，预览标题统一为“步骤说明”。未调用外部模型，没有真实业务写操作。
 - 截图累计 66 项，本轮 40–66；最终代码桌面/窄窗口见 65/64，最终候选对照见 66。40/44 记录迭代中的编辑器及滚动位置问题，63 记录侧栏宽度修正前状态；不作为最终样式。
 - 当前服务 session 11794、端口 8123，独立验收 home 不变；CUA 标签 20（原 19 已不存在，已重建），临时视口覆盖已重置。
@@ -133,7 +131,6 @@ Files: desktop/pages/home.py、tasks.py、executions.py、history.py；component
 - 已改：已保存的采集项采用紧凑标题/预览行、时间/编辑说明行；空说明不占位，携带预览异步更新验证所属页面仍有效。
 - 已验证：规划及上下文相关 70 项测试通过；新回归覆盖初次能力加载失败后的重试、保存后标题同步、旧页面晚到保存、紧凑材料卡片及过期控件响应。测试命令为 `uv run python -m unittest tests.ui.test_planning_page tests.ui.test_planning_editor_late_candidate tests.ui.test_planning_end_collection tests.ui.test_step_context_panel tests.ui.test_context_recording tests.test_context_cards -q`。
 - 实际浏览器：在独立 home 启用已安装的 Playwright/TiDB/Process；本地 8124 页面真实采集两项，预览、原始证据、携带预览、标题/说明编辑、排序和保存均已操作。TiDB 仅验证一行参数，未连接数据库。
-- 实际浏览器：网页请求包含目标、说明、能力与采集材料；本地样例候选经过真实解析校验后导入。未调用外部模型。导入任务 `ba269818-11fe-4205-aad5-dc7875873055` 的步骤实际调用 page_open/page_table 成功，结果含 DEMO-002、已匹配、100.00，已查看日志与结果并结束调试。
 - 实际浏览器：录制开始、暂停、继续、停止和预览已操作，未录制业务动作。取消关闭保护支持继续编辑或丢弃本轮新增录制；两项已保存材料保留。结束采集后执行实例列表为空。
 - 样式补齐：动作辅助使用现有 compact ValueForm 和自适应参数网格，对象/数组独占一行；不修改字段或插入语义。步骤编辑和 AI 的 38 项测试通过；浏览器验证必录 URL 提示、插入代码、多插件选择、650px 换行、离开保护以及丢弃验收草稿后恢复已保存版本。
 - Ruling：UI 重构包含 desktop 内交互与状态同步修正，后端业务逻辑保持现状。调试读取新增既有 execution_path 参数属于界面调用修正；application/core/infrastructure/presentation/plugins 无差异。组合分支循环仍单独处理。
@@ -147,7 +144,6 @@ Files: desktop/pages/home.py、tasks.py、executions.py、history.py；component
 - 实际点验发现条件下拉或新增子条件不会更新“已保存”状态。新增回归先失败，再将 OperandForm / ConditionForm / ControlForm 的真实 value-change、增删事件接到草稿状态；构造期间不触发变更。浏览器已核对切换全部/任一、新增子条件、离开保护和丢弃恢复。
 - 执行详情重排为进度、日志、结果、输入、执行快照；组合子运行详情使用已有 run.get 返回数据组织步骤尝试与结果。子 Agent 完成定向回归，主 Agent 已合并所需公共 CSS；实际页面截图验收仍待继续。
 - 本次集成验证：`uv run python -m unittest tests.ui.test_flow_editor tests.ui.test_step_editor_state tests.ui.test_execution_details tests.ui.test_sequences_page -q`，50 项通过。测试中的 EDIT_CONFLICT 为预期冲突路径输出。未运行全量测试。
-- 独立验收新增任务 `76dd57da-f3b8-4c61-bbb3-944b611996d4`，含步骤、条件和列表遍历；截图累计 176 项。155–171 记录节点添加与条件、公共输出、遍历参数；172–176 记录修正后的修改状态和草稿保护。175 为返回步骤画面，重新打开后的恢复结果见 176。
 - 用户指出条件应能有多条出口分支。已核对现有 version 2 的 else 中单个 if 链可表达顺序首次命中；原生没有 branches 数组，控制深度上限为 8，公共输出需逐层透传。尚未实现多出口编辑；已询问“首次命中”与“全部命中”执行规则，等待业务选择后调整画布和编辑区，不能把多个子条件当作多个出口。
 - 本次 core/application/infrastructure/presentation/plugins 仍无差异；验收服务重启无错误，继续使用独立 home，端口 8123。整体目标未完成。
 
@@ -175,7 +171,6 @@ Files: desktop/pages/home.py、tasks.py、executions.py、history.py；component
 - 本批验证：`uv run python -m unittest tests.ui.test_workbench_home tests.ui.test_executions_page tests.ui.test_execution_details -q`，28 项通过。此前组合测试暴露一个依赖隐式 NiceGUI 上下文的旧测试，改为显式 Client 后该集成命令通过；没有为测试改变产品行为。
 - 工作台桌面/快速开始/新建任务/导入文件及粘贴/最近任务打开/650px 窄窗口已记录（291–297）。集市三项实际入口已记录（298–300），未增加在线安装能力。
 - 插件已核对：搜索匹配、无结果、清除；全部/已启用/未启用筛选；Process 停用与重新启用；TiDB 采集契约、配置变量、结果视图与编写约束（300–316）。仅在独立验收 home 改动启用状态并恢复；未连接真实数据库。
-- 当前工作空间实际组合目录为空，不能沿用旧截图声称有既存组合。通过 UI 创建“记录查询 · 串行组合验收”，两个独立节点调用同一已验证的本地 Playwright 查询任务，保存后实际串行成功（317–326）。组合运行 ID 846f536a-41bf-4e87-83e4-be8fd90236ac；子执行可读摘要、输入、步骤尝试、结果、原始数据与组合验收已记录（328–334）；执行实例列表为空（335）。
 - 截图累计 335；327、333 为弹窗初始过渡，以 328、334 稳定图为准。280 为保存状态修复前，最终禁用状态见 283；278 为旧布局。图库保留原图与迭代说明。整体目标继续进行，尚需覆盖清单剩余操作及最终独立审核，未提交或推送。
 - 本批收尾检查：工程检查通过（66 个 Markdown、源码语法及分层/弹窗策略）；`git diff --check` 通过；业务后端五个目录无差异。图库 335 张、1061 个本地链接全部存在，分类无遗漏；coverage 更新至 335，保留未覆盖与外部限制，没有声明全覆盖。验收服务正常重启加载修正，当前端口 8123，图库端口 8125。
 
@@ -222,7 +217,6 @@ Files: desktop/pages/home.py、tasks.py、executions.py、history.py；component
 - 条件循环通过UI新增，配置满足条件退出、最多3轮、初始count=0及更新count=1，保存重开后移动到列表遍历内，设置保留（507–520）。发现自身循环体和后代仍可选为移动目标；desktop目标列表现排除移动节点整棵子树，根与兄弟分组仍可选。新增真实NiceGUI回归验证过滤及取消不写入；忽略过滤的反向验证确实失败。原后端防环校验未改。517只证明曾选中自身目标，未证明提交被拒绝，最终目标列表以518为准。
 - 步骤代码核对后，人工确认取消及确认、流程确认已拍摄（521–525）。该步骤仅返回本地输入，无外部写操作；人工确认不冒充调试通过。
 - 实际新建控制流程运行发现界面仍传线性start_step_id，既有后端按FLOW_INSTANCE_REQUIRED拒绝启动（526–527）。先新增回归，失败于开始步骤仍可选，再将控制流程启动范围固定为完整流程，RunCreation.submit显式以None启动；线性任务保留原选择及输入映射。528–530实际重试成功。本轮涉及presentation/run_creation.py的UI命令组装调整，core/application/infrastructure/plugins无修改；先前“五目录无差异”只适用于此前批次。
-- 实际运行be488158-743c-4c5a-80e2-987bb35483a4成功：条件选择首条出口，列表遍历两项，每项内条件循环各完成1轮，保存事实中的count均为1（531–535、541）。步骤保存结果包含本地base_url。随后结束执行的取消、确认及资源释放均已操作（536–539）。该样例尚不能证明中间/末尾/否则出口及公共输出全部正确，也不能证明有动作的循环体逐轮执行；这些继续留在缺口清单。
 - 当前截图541。540滚动位置裁去了路径面板，以541为清晰补拍。自动化定向验证为执行页、RunCreation、流程编辑和分支表单19项；工程检查与索引完整性在本批收尾单独记录。未运行全量测试，整体任务继续进行。
 - 本批收尾复核：上述19项回归通过（0.429s），工程检查及git diff --check通过；core/application/infrastructure/plugins无差异，presentation仅新增完整流程启动参数组装。图库541张、1695链接全部存在，无遗漏分类；覆盖清单740行保留132条未覆盖、仅测试或外部限制记录，未声明全覆盖。页面已重新加载核对541记录，验收服务session72770、图库8125保持运行。
 
@@ -242,7 +236,6 @@ Files: desktop/pages/home.py、tasks.py、executions.py、history.py；component
 - 原流程验收步骤通过UI展开时间设置、将超时60改为45秒并保存，重新进入回读45（576–578、641/643）。代码校验分别实际通过、缺少冒号失败、恢复后再次通过（579–582、642）；错误代码没有保存。579/582的成功提示并非都在画面中清晰保留，明确可见成功反馈以642为准。
 - 输入Schema与固定值绑定：空白无默认且非必填参数行按现行规则忽略；整型无效默认值保存失败并保留草稿，修正为默认2、必填，绑定contract_limit=3后保存并整页重新加载回读（583–593）。之后移除该参数和绑定，通过保存并离开切换任务，再回到原步骤回读空配置（604–607、640）。没有将空白行保存成功描述为空参数名被校验拒绝。
 - 在第一步中预览任务、环境、前序、循环变量及分支输出来源、逐轮投影和循环选择（594–603）。该步骤无前序且不在循环作用域，未保存这些无效预览，未声明逐轮投影执行通过。
-- 为实际来源验收复用本次创建的双步骤样例2c680029-a75d-4502-9731-e798beaf545c。第二步f7949699-f6f3-456e-9235-fe1fb3ff4b03增加显式任务org、前序previous_org与环境fixture_url绑定，number临时默认5，代码改为返回完整inputs以观察值，保存并重新加载回读（608–621）。操作工具在610/611新行尚未渲染时短暂填到了前一行；随后已核对并纠正全部名称与来源，最终以615回读和627实际结果为准，不作为产品缺陷。616的旧代码仅返回org/number，618以后为返回全部输入的验收版本。
 - 实际运行684c679d两步成功，任务输入org=binding-local，第二步保存结果包含org与previous_org均为binding-local、fixture_url为本地http://127.0.0.1:8124/、number=5（622–627）。历史字段示例combo-local没有被当成本次执行结果。结束运行后执行实例为空（628–630）。任务说明同步当前验收变体，原缺参运行的冻结定义和历史保留（631–632）。未访问外部业务系统。
 - 样式补齐：输入绑定浅边框、字段网格、右侧移除；固定值隐藏整个引用/投影空行，136px卡片实际DOM核对；类型选择加宽，integer完整显示。650px绑定字段单列，来源恢复后/base_url保留，重新加载仍为已保存绑定（633–639）。638/639为稳定最终样式，截图 helper 增加等待点击波纹消失，633等早期页签指示过渡不当成最终状态。数据结构和后端解析均未变。
 - 本批定向回归`uv run python -m unittest tests.ui.test_step_editor_state -q`，25项通过（3.953s），测试中的EDIT_CONFLICT为预期路径。真实浏览器验证绑定保存、运行值和源切换布局；未运行全量测试。无活跃实例时正常重启加载样式，当前session69477、端口8123。
@@ -303,7 +296,6 @@ Files: desktop/pages/home.py、tasks.py、executions.py、history.py；component
 - 画布视图按任务保留于StepEditor当前会话：收起、缩放在保存/采纳重绘后恢复，不改流程定义或持久化契约。组件断言原固定展开实现失败后转绿；实际781→787确认75%与收起状态均保留。
 - StepEditor提供候选主栏/辅助栏挂载位置，API与网页候选共用内联对照和差异、解释、版本、诊断及采纳入口。网页解析关闭导出弹窗；返回修改保留本次粘贴内容；舍弃复用原代码控件。先观察旧弹窗实现导致两个装配测试失败，再实现并通过。渠道/修复依据仍在原弹窗，历史运行选择等差异继续保留。
 - 统一采纳顺序：重新验证请求/代码/证据→更新同一控件→保存→仅采纳重绘，或打开同一调试面板并调用既有start_trial。保存失败回退候选且不调试；保存期间的新草稿与切换步骤受保护；启动失败保留保存结果并明确反馈阶段。无新增后端命令或执行语义。
-- 实际网页本地JSON候选：783内联对照、784返回保留回复、785差异、787仅采纳完成；788恢复原return代码，点击采纳并调试后真实运行a8bf6a54-16b4-4fc4-bc47-f2f677bc37ed成功，789记录状态，790–792结束并确认执行实例为空。代码已恢复保存为原return逻辑；无外部模型和外部业务动作。API入口及异常路径使用组件测试，未冒称真实模型验收。
 - 650/360px内联审阅实测为单列，页面scrollWidth分别635/345、viewport分别650/360，无外层横向溢出；794/795清晰画面，796舍弃同代码候选并恢复默认窗口。793是候选在折叠下方的首帧、786为采纳重绘过程，图库注明，完成态以787/794为准。
 - 测试证据纠正：既有test_stale_content_candidate_cannot_overwrite_new_editor原先定义scenario后没有执行，本轮补上asyncio.run，修正过期假构造参数与缺少call的替身，现在真实执行过期候选断言。此前数量包含该未执行场景，不作为它已验证的依据。
 - 最终定向命令：`uv run python -m unittest tests.ui.test_step_ai_editor tests.ui.test_step_editor_state tests.ui.test_step_debug_session tests.ui.test_trial_inputs tests.ui.test_run_logs tests.ui.test_flow_editor -q`，72项通过（6.759s），既有冲突用例输出EDIT_CONFLICT而退出0。工程和diff检查通过；未运行全量测试。core/application/infrastructure/plugins diff为空。
@@ -317,7 +309,6 @@ Files: desktop/pages/home.py、tasks.py、executions.py、history.py；component
 - 两个新增组件用例先观察旧实现缺少层级/摘要而失败，再实现通过。启动弹窗取消与重新打开保留输入经组件和实际812–813验证。26项定向命令：`uv run python -m unittest tests.ui.test_sequences_page tests.ui.test_navigation -q`，6.431s通过；覆盖含真实本地三个串行任务执行的原集成用例。工程检查和git diff --check通过；core/application/infrastructure/plugins diff为空，未运行全量测试。
 - 实际803发现当前记录组合历史默认混入另一组合。补测试先观察返回两个组合记录而失败，改为默认当前组合、显式全部组合，未选定义时显示全部，保留已删除定义历史入口。804–806复核范围与下拉选项。启动成功后强制当前范围由组件断言验证，最终源码已重载。
 - 实际797–824覆盖空态、双层页签、选择第二节点、基础配置/Schema、当前/全部历史、添加摘要两种状态、取消添加、启动取消/重开、真实启动、未确认拦截、映射和窄屏。650/360px的scrollWidth分别635/345，无页面横向溢出；823执行实例明确为空，824为最终加载的组合页。
-- 证据纠正：814–815实际启动“记录查询 · 串行组合验收”，不是预期补参组合。运行6c696872-554b-457a-8969-bb0b8972ef61真实SUCCEEDED，两个任务只用Playwright访问本地127.0.0.1:8124并读取table；无外部系统。保留初始说明于initial_action_label，正文和图库注明。重新确认页头后，补参样例当前有未确认步骤，818被原STEP_NOT_VALIDATED校验拦截；未为了截图确认或改写该步骤。
 - Ruling: 历史增加当前/全部范围是恢复组合级归属同时保留原全局历史能力的UI过滤，不改sequence.run.list或运行语义。修改仅影响展示；当前范围无记录时明确空态。
 - 图库824张，1023条覆盖记录，94未覆盖、5外部限制、6仅测试未改变；图库无未分类图，2566链接存在。差异13–14更新为本轮修正；动作预览/光标插入、AI修复依据与历史选择、规划插件布局等仍未完成，整体保持进行中。应用session74918/8123，图库8125，下一截图825，窗口尺寸已恢复默认。
 
@@ -325,7 +316,6 @@ Files: desktop/pages/home.py、tasks.py、executions.py、history.py；component
 
 - 延续当前计划和工作区。日志诊断已交付独立report.md；用户最新截图要求为每个页面完整截图，停止扩充逐点击截图数量。
 - 动作参数实时生成Python调用预览，沿用ValueForm必录及类型校验。实际从CodeMirror读取文档与光标，核对步骤和文档后，在光标所在行之前按原缩进插入完整语句；保留原返回语句，自动加入对应插件。UTF-16位置转换为Python字符偏移，覆盖中文及emoji。
-- 单元用例覆盖嵌套缩进、原返回语句保留、非法位置及参数预览不修改草稿/插件。预览用例最初误用无插件Application，改用现有demo注册表text.upper动作，避免安装测试依赖。30项步骤状态测试通过。最终步骤状态/AI/调试59项通过（6.678s）；工程检查与git diff --check通过，未运行全量。
 - 实际浏览器选return行前插入playwright.page_open调用，确认代码和自动插件选择；仅改变本次临时验收草稿，没有保存或执行，之后恢复原代码及空插件。最终服务重载原保存文档，完整页面截图page-step-code-actions.png显示调用预览自动换行。当前服务session31659/8123。
 - 差异第2项更新为已修正并附完整截图；其他待调整差异继续保留，整体未完成。
 
@@ -334,7 +324,6 @@ Files: desktop/pages/home.py、tasks.py、executions.py、history.py；component
 - 上轮实际进展：动作预览/光标插入完成并保存完整页面截图。本轮继续相同计划，不创建分支、不移动工作区、无提交推送，未新增Agent。
 - 两项侧栏回归先失败（缺少repair_from_form、缺少侧栏渠道），随后实现：API/网页渠道、历史0/全部/最近1–10轮、静态字段精简与本轮要求直接置于调试侧栏。选择值按任务/步骤在当前会话保留。修复调用复用原AuthoringFlow的证据重查与生成路径，候选依旧经过原版本/运行校验和显式采纳。旧弹窗入口供原调用方继续使用。
 - 失败依据从折叠运行记录移动至侧栏：显示真实运行/尝试，执行代码、失败动作、快照可分别勾选/取消携带，支持只读展开；没有失败依据时生成入口禁用。代码差异标记原先只初始化一次，新增草稿变动回归观察失败后改为绑定当前代码值，测试已通过。清空修复上下文后只刷新原运行证据，未改fresh_round或运行记录语义。
-- 规划插件按确认原型改为紧凑复选项，读取同一manifests与plugin_ids并调用同一editor.change；保留多插件、显式保存和已选未安装插件的可见状态。新增真实demo/text两个插件选中、取消、保存回读测试，先观察缺少复选区域而失败，再实现通过。既有环境位置检查改为定位复选组。
 - 最终定向命令：uv run python -m unittest tests.ui.test_planning_page tests.ui.test_planning_editor_late_candidate tests.ui.test_step_debug_session tests.ui.test_step_ai_editor tests.ui.test_step_editor_state -q，96项通过（9.739s）。工程检查和git diff --check通过；未运行全量。core/application/infrastructure/plugins diff为空。
 - 实际浏览器受阻：工具会话重建后，原8123/8125标签均为“无法访问此站点”；getTab被浏览器URL安全策略拒绝接管，未改用其他浏览器或绕过。已异步请用户手动打开新的本地验收地址。旧进程句柄失效且lsof/ps均无8123服务后，确认启动session92551/8123。该服务加载了第一版内联修复，后续差异标记绑定与规划复选源码尚未重载；不将旧运行状态冒充最终验证。
 - 差异7、10更新为代码已调整/待完整页面复核，不标记截图完成。历史运行选择、网页Chat导出回复内联等仍未完成，整体保持进行中。
@@ -373,7 +362,6 @@ Files: desktop/pages/home.py、tasks.py、executions.py、history.py；component
 - 通过既有agent.author接口创建明确标记的本地验收任务/规划，通过正式UI启用本机已安装插件。规划实际采集127.0.0.1:8124的本地记录页面，保存说明与携带预览；网页回复使用助手编写的本地候选，经过实际解析、审阅、导入一次，生成记录显示真实导入次数，步骤复制实际上下文。没有调用外部模型。
 - 导入候选实际执行Playwright打开本地页面、填写记录编号、点击查询、读取页面并核对编号与金额，调试284abb74成功，输出记录编号及金额。本地模拟故障运行8b02a4ba失败后，网页修复提示包含当前代码、真实运行与尝试、实际执行代码及本轮要求；助手候选通过对比审阅、采纳并调试，9c259b97成功。候选仅返回明确指定的本地数据，不宣称真实业务查询或模型调用成功。
 - 本地模拟步骤通过真实成功调试证据确认后，正式执行410af3c3成功；执行进度、日志、结果、输入、定义快照均截图。两节点串行组合通过UI创建、保存和启动，两次引用同一本地已确认任务，两个子任务实际成功，当前组合历史显示成功。组合分支、循环与并行仍未实现，未改变原授权边界。
-- 独立创建补参测试任务，仅回显contract_id；通过既有手动确认入口确认其简单代码，run.create defer_inputs后实际暂停。UI打开补充必录参数，填写DEMO-100并提交后真实成功。此项用于运行补参窗口，不冒称外部业务核对验收。
 - 条件分支新增第二分支、列表遍历配置与条件循环配置均在本轮临时任务实际打开并截图；未执行含空路径的这些结构，也未将其宣称为业务验收。画布内部横向滚动和代码/日志/预览容器保留产品滚动方式；整页截图不代表所有内部内容同时展开。
 - visual-differences更新为22项：最新动作辅助、修复侧栏、调试记录、规划复选与导入历史、网页Chat候选均补当前图片；新增待讨论的调试页过长、辅助栏偏窄、长流程定位、重复验证入口和条件表达易读性。原不携带当前代码模式与规划本轮要求仍按后端边界单独设计。用户视觉验收尚未完成。
 - 限制：本轮未调用真实外部模型、TiDB或业务系统，未执行全量测试。实时日志中仍可看到规划采集保存成功后关闭已删除弹窗的NiceGUI警告（planning_collection.py），当前保存和导入已实际完成；此警告未在本轮修复，单独保留为待查项。
@@ -399,7 +387,6 @@ Files: desktop/pages/home.py、tasks.py、executions.py、history.py；component
 - 真实浏览器使用新的独立 home，验证默认定义、输入/输出表单及绑定保存回读、高级 JSON 保存、无效 JSON 阻止保存并在刷新后恢复、复杂数组 Schema 无修改保留、空默认值无修改保存、确认标记及时失效及650px布局；七个状态截图，无 pageerror 或页面横向溢出。
 - 停止验收服务后读取实际保存定义，输入 count 的默认值0、固定绑定 tag=local、输出 summary 的 string/required/additionalProperties 约束均与 UI 一致；复杂输出及空默认值步骤原哈希与确认保持。真实正式执行成功，输出为 summary=0-local；在独立数据中临时将输出 summary 约束为 integer，显式样本的单步调试按预期 FAILED/SCHEMA_MISMATCH，然后恢复定义。正式执行验证绑定解析，单步调试使用显式样本输入，不混用两种输入链路。
 - `uv run python scripts/check_project.py` 与 `git diff --check`：通过。没有新增依赖、修改 application/core/infrastructure 或变更存储协议。
-- 证据目录：`/Users/xiaojuju/.codex/visualizations/2026/10/24/01a16d81-4956-7a23-99b2-abc6f1eb7d29/step-input-output/`，report.json 记录真实页面，runtime-report.json 记录保存定义与 worker 验证，PNG 为页面状态截图。临时验收服务已停止，不涉及业务数据或外部系统验收。
 
 ### 2026-10-25 上下文空选择提示与网页 AI 文件包（用户明确要求）
 
@@ -418,5 +405,4 @@ Files: desktop/pages/home.py、tasks.py、executions.py、history.py；component
 - `uv run python -m unittest tests.presentation.test_chat_export tests.ui.test_chat_export tests.ui.test_step_context_panel tests.ui.test_context_recording tests.ui.test_collection_form tests.ui.test_step_ai_editor tests.ui.test_planning_page tests.test_context_cards tests.test_export_io -q`：112 项通过。预期的 context.save_batch 不可用及保存失败用例产生错误日志，最终结果 OK。未运行全量测试。
 - 独立只读审查未发现确定性缺陷，并复跑新增7项定向测试通过。
 - 真实应用浏览器：空插件点击显示明确提示且无空采集弹窗；代码无图片包、代码图片包、描述包、规划包共四次真实 ZIP 下载，全部解包并比对完整提示字节、附件数量及原图字节；未选中发送的第三张图未导出。图片预览实际加载，网页回复仍可解析到候选。1440px/650px 无页面横向溢出、无 pageerror。
-- 真实页面证据在 `/Users/xiaojuju/.codex/visualizations/2026/10/24/01a16d81-4956-7a23-99b2-abc6f1eb7d29/chat-file-bundle/`：report.json、四个实际 ZIP 和页面 PNG。本机文件写入及目录调用由真实 Controller/应用服务测试验证，未将其扩称原生窗口实机下载验收；没有真实模型或业务系统请求。
 - 初次临时数据准备未启用可选 Playwright 插件，按既有授权规则拒绝保存夹具上下文；在新的独立 home 显式启用该已安装插件后完成验证，未修改用户插件配置。临时验收服务收尾停止。

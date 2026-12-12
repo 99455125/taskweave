@@ -20,7 +20,7 @@ PlanningInteraction处理生成/候选、查询身份和导入协调，PlanEdito
 - [PlanningService](../../src/taskweave/application/planning.py)：业务校验、快照、生成解析与导入事务。
 - [PlanningInteraction / PlanEditorSession](../../src/taskweave/presentation/planning.py)：框架无关交互、明确操作协议及身份保护。
 - [规划仓储](../../src/taskweave/infrastructure/repositories/plans.py)、[生成记录仓储](../../src/taskweave/infrastructure/repositories/plan_generations.py)、[上下文仓储](../../src/taskweave/infrastructure/repositories/plan_contexts.py)：分别保存各自数据，复用共享UoW。
-- [PlanningPage](../../src/taskweave/desktop/pages/planning.py)组合[采集视图](../../src/taskweave/desktop/components/planning_collection.py)及[生成视图](../../src/taskweave/desktop/components/planning_generations.py)；desktop/planning.py只保留兼容导出。
+- [PlanningPage](../../src/taskweave/desktop/pages/planning.py)组合[采集视图](../../src/taskweave/desktop/components/planning_collection.py)及[生成视图](../../src/taskweave/desktop/components/planning_generations.py)。
 
 采集与录制复用[上下文模块](contexts.md)，提示和模型处理复用[AI编写](authoring.md)，导入形状遵守[任务包契约](../contracts/task-packages.md)。
 

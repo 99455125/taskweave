@@ -3,19 +3,19 @@ import asyncio
 import tempfile
 import unittest
 from dataclasses import replace
+from taskweave.infrastructure.sqlite_storage import SQLiteStorage
+from taskweave.infrastructure.repositories import build_sqlite_repositories
 from taskweave.core.validation import TaskError
 from taskweave.infrastructure.context_sessions import ContextSessions
-from taskweave.infrastructure.plan_repository import PlanRepository
-from taskweave.infrastructure.repository import Repository
 from tests.test_context_sessions import Registry, Provider, Plugin
 
 
 class ContextRecordingTests(unittest.TestCase):
     def test_old_provider_remains_collectable_without_recording(self):
         with tempfile.TemporaryDirectory() as home:
-            repo = Repository(home); plans = PlanRepository(repo); provider = Provider()
-            sessions = ContextSessions(Registry(provider), repo, plans, repo.home / 'plans')
-            plan = plans.create('P'); plan = plans.update(plan['plan_id'], 1, 'P', plugin_ids=['fake'])
+            repo = build_sqlite_repositories(SQLiteStorage(home)); plans = repo; provider = Provider()
+            sessions = ContextSessions(Registry(provider), repo.environments, plans.plans, repo.tasks.store.home / 'plans')
+            plan = plans.plans.create('P'); plan = plans.plans.update(plan['plan_id'], 1, 'P', plugin_ids=['fake'])
             try:
                 with self.assertRaises(TaskError) as error:
                     sessions.record(plan['plan_id'], 'fake.page', 'start', expected_revision=2)
@@ -39,10 +39,10 @@ class ContextRecordingTests(unittest.TestCase):
                 return ContextRecordingBatch('record-1', self.state, 1, collection,
                                              available_after=self.acked)
         with tempfile.TemporaryDirectory() as home:
-            repo = Repository(home); plans = PlanRepository(repo); provider = Provider()
+            repo = build_sqlite_repositories(SQLiteStorage(home)); plans = repo; provider = Provider()
             registry = Registry(provider); registry.plugins = [Recorder()]
-            sessions = ContextSessions(registry, repo, plans, repo.home / 'plans')
-            plan = plans.create('P'); plan = plans.update(plan['plan_id'], 1, 'P', plugin_ids=['fake'])
+            sessions = ContextSessions(registry, repo.environments, plans.plans, repo.tasks.store.home / 'plans')
+            plan = plans.plans.create('P'); plan = plans.plans.update(plan['plan_id'], 1, 'P', plugin_ids=['fake'])
             try:
                 start = sessions.record(plan['plan_id'], 'fake.page', 'start', expected_revision=2)
                 options = {'recording_id': start['recording_id'], 'expected_session_id':start['session_id']}
@@ -51,7 +51,7 @@ class ContextRecordingTests(unittest.TestCase):
                 self.assertEqual(unread.exception.code, 'CONTEXT_RECORDING_REQUEST_INVALID')
                 first = sessions.record(plan['plan_id'], 'fake.page', 'read', **options)
                 self.assertEqual(first, sessions.record(plan['plan_id'], 'fake.page', 'read', **options))
-                self.assertEqual(plans.contexts(plan['plan_id']), [])
+                self.assertEqual(plans.plan_contexts.contexts(plan['plan_id']), [])
                 with self.assertRaises(TaskError): sessions.end(plan['plan_id'])
                 with self.assertRaises(TaskError): sessions.change_configuration(plan['plan_id'], lambda:None)
                 sessions.record(plan['plan_id'], 'fake.page', 'stop', **options)

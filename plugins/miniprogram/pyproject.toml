@@ -1,0 +1,14 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+[project]
+name = "taskweave-miniprogram"
+version = "0.1.0"
+requires-python = ">=3.10"
+dependencies = ["taskweave-process"]
+[project.entry-points."taskweave.plugins"]
+miniprogram = "taskweave_miniprogram:MiniprogramPlugin"
+[tool.setuptools.packages.find]
+where = ["src"]
+[tool.setuptools.package-data]
+taskweave_miniprogram = ["node/*.cjs", "node/*.json", "node/ci/*.json"]

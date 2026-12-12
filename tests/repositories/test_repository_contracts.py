@@ -9,7 +9,8 @@ from typing import Any, Mapping, Sequence, get_type_hints
 
 from taskweave.core import repositories as ports
 from taskweave.infrastructure.repositories import build_sqlite_repositories
-from taskweave.infrastructure.storage import Store
+from taskweave.infrastructure.sqlite_storage import SQLiteStorage
+from taskweave.core.run_ports import RunQueries, RunEvents, RunLeases, RunWrites
 
 
 class RepositoryContractTests(unittest.TestCase):
@@ -33,12 +34,15 @@ class RepositoryContractTests(unittest.TestCase):
     def test_ports_have_named_parameters_matching_adapters(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        repos = build_sqlite_repositories(Store(Path(temp.name)))
+        repos = build_sqlite_repositories(SQLiteStorage(Path(temp.name)))
         pairs = (
             (ports.TaskRepository, repos.tasks),
             (ports.StepRepository, repos.steps),
             (ports.EnvironmentRepository, repos.environments),
-            (ports.RunRepository, repos.runs),
+            (RunQueries, repos.runs),
+            (RunEvents, repos.runs),
+            (RunLeases, repos.runs),
+            (RunWrites, repos.runs),
             (ports.ResultRepository, repos.results),
             (ports.StepContextRepository, repos.step_contexts),
             (ports.PlanRepositoryPort, repos.plans),

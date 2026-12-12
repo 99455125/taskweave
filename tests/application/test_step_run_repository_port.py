@@ -6,21 +6,21 @@ from pathlib import Path
 
 from taskweave.application.service import Application
 from taskweave.application.steps import StepUseCases
-from taskweave.core.repositories import RunRepository
+from taskweave.core.run_ports import StepRunStore
 from taskweave.core.validation import TaskError
-from taskweave.infrastructure.storage import now, uid
+from taskweave.infrastructure.sqlite_storage import now, uid
 
 
 class _DeclaredRunPort:
-    """Expose only methods declared by RunRepository, forwarding to SQLite."""
+    """Expose only methods declared by StepRunStore, forwarding to SQLite."""
 
     def __init__(self, repository, versions=None):
         self.repository = repository
         self.versions = versions
 
     def __getattr__(self, name):
-        if name not in RunRepository.__dict__:
-            raise AttributeError(f"outside RunRepository port: {name}")
+        if name not in StepRunStore.__dict__:
+            raise AttributeError(f"outside StepRunStore port: {name}")
         if name == "attempt_versions" and self.versions is not None:
             return lambda attempt_id: self.versions
         return getattr(self.repository, name)
@@ -28,7 +28,7 @@ class _DeclaredRunPort:
 
 class StepRunRepositoryPortTests(unittest.TestCase):
     def _confirmed_attempt(self, app):
-        stores = app.repo.repositories
+        stores = app.repositories
         task = stores.tasks.create_task("port confirmation")["task_id"]
         step = stores.steps.save_step(task, {"step_content": "async def run(ctx, inputs):\n    return ctx.result(data=inputs)"})
         run = stores.runs.create_run(task, {}, app.registry.versions, trial_step_id=step["step_id"])
@@ -44,7 +44,7 @@ class StepRunRepositoryPortTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as home, Application(Path(home)) as app:
             stores, step, attempt_id = self._confirmed_attempt(app)
             port = _DeclaredRunPort(stores.runs)
-            self.assertIn("attempt_versions", RunRepository.__dict__)
+            self.assertIn("attempt_versions", StepRunStore.__dict__)
             service = self._service(app, stores, port)
 
             result = service.confirm(step["step_id"], attempt_id, step["content_hash"])

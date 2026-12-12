@@ -194,7 +194,7 @@ class BatchUpdate:
 
 class NacosPlugin:
     def manifest(self):
-        return {'id': 'nacos', 'api_version': 1, 'package_version': '0.1.0', 'core_requires': '>=0.1,<1', 'dependencies': {}, 'resource_descriptions': {}, 'config_variables': [{'key': 'nacos_profiles', 'type': 'object', 'required': True, 'description': 'Nacos 环境连接配置，密码使用密钥引用'}]}
+        return {'id': 'nacos', 'api_version': 1, 'package_version': '0.1.0', 'core_requires': '>=0.0.1,<1', 'dependencies': {}, 'resource_descriptions': {}, 'config_variables': [{'key': 'nacos_profiles', 'type': 'object', 'required': True, 'description': 'Nacos 环境连接配置，密码使用密钥引用'}]}
     def actions(self): return {**{'nacos.' + name: NacosAction(name) for name in ('get', 'get_json', 'list', 'namespaces', 'select_fields', 'publish', 'patch_json', 'update_fields', 'update_many', 'delete')}, 'nacos.update_batch': BatchUpdate()}
     def tools(self): return {}
     def resource_providers(self): return {}

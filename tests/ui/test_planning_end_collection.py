@@ -3,7 +3,7 @@ import asyncio
 import unittest
 from unittest.mock import AsyncMock, MagicMock
 
-from taskweave.desktop.planning import PlanningPage
+from taskweave.desktop.pages.planning import PlanningPage
 from taskweave.desktop.state import PlanningPageState
 
 

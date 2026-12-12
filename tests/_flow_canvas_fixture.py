@@ -22,11 +22,11 @@ def canvas_page():
              for index in range(6)]
     linear = sequence('root', [action(index) for index in range(6)])
     nested = sequence('root', [
-        {'id': 'choose', 'kind': 'if', 'parallel': True,
-         'cases': [{'id': 'first', 'condition': {'op': 'eq', 'left': {'literal': True}, 'right': {'literal': True}},
+        {'id': 'choose', 'kind': 'if', 'name': '条件分支', 'parallel': True,
+         'cases': [{'id': 'first', 'name': '分支 1', 'condition': {'op': 'eq', 'left': {'literal': True}, 'right': {'literal': True}},
                     'body': sequence('case-body', [action(index) for index in range(4)])}],
-         'default': {'id': 'otherwise', 'body': sequence('default-body', [action(4)])}}, action(5)])
-    looped = sequence('root', [{'id': 'each', 'kind': 'foreach', 'items': {'literal': [1]},
+         'default': {'id': 'otherwise', 'name': '否则', 'body': sequence('default-body', [action(4)])}}, action(5)])
+    looped = sequence('root', [{'id': 'each', 'kind': 'foreach', 'name': '列表遍历', 'items': {'literal': [1]},
                                'body': sequence('loop-body', [action(index) for index in range(6)])}])
     from copy import deepcopy
     empty_nested = deepcopy(nested)

@@ -47,6 +47,16 @@ class SequenceStorageTests(unittest.TestCase):
             self.repo.save("Forward", forward, {"type": "object"})
         self.assertEqual(self.repo.list(), [])
 
+    def test_save_rejects_environment_deleted_before_definition_write(self):
+        environment = self.repositories.environments.save_environment('Stale selection', {})['environment_id']
+        nodes = [{**self.nodes[0], 'environment_id': environment}]
+        self.repositories.environments.delete_environment(environment)
+
+        with self.assertRaises(TaskError) as error:
+            self.repo.save('Stale combination', nodes, {})
+        self.assertEqual(error.exception.code, 'NOT_FOUND')
+        self.assertEqual(self.repo.list(), [])
+
     def test_run_freezes_definition_and_rejects_second_child_association(self):
         saved = self.repo.save("Morning", self.nodes, {"type": "object"})
         started = self.repo.create_run(saved["sequence_id"], "request-1", {},

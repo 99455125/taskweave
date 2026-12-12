@@ -178,7 +178,7 @@ class StepListTests(unittest.TestCase):
             def make_page():
                 page = StepList(controller, lambda *args, **kwargs: MagicMock(), lambda: task_id,
                                 lambda: steps[0]["step_id"], lambda: tuple(identity),
-                                AsyncMock(return_value=app.repo.step(steps[0]["step_id"])),
+                                AsyncMock(return_value=app.repositories.steps.step(steps[0]["step_id"])),
                                 AsyncMock(), MagicMock(), paint, AsyncMock(), AsyncMock())
                 page.button.side_effect = lambda *args, **kwargs: MagicMock()
                 return page
@@ -187,7 +187,7 @@ class StepListTests(unittest.TestCase):
                 first_render = make_page()
                 await first_render.render(steps, {"actions": [], "tools": [], "result_handlers": [], "resource_providers": []}, MagicMock(), MagicMock())
                 await first_render.actions["confirm_all"]()
-                saved = app.repo.steps(task_id)
+                saved = app.repositories.steps.steps(task_id)
                 self.assertEqual([item["validation_state"] for item in saved], ["VALIDATED", "VALIDATED"])
                 self.assertIn("全部步骤已确认", ui.notify.call_args.args[0])
                 self.assertEqual(identity[3], 2)
@@ -207,9 +207,9 @@ class StepListTests(unittest.TestCase):
                     self.assertTrue(any("icon-right=check" in str(call) for call in control.props.call_args_list))
 
         with tempfile.TemporaryDirectory(prefix="step-list-confirm-all-") as home, Application(home) as app:
-            task = app.repo.create_task("确认全部真实临时任务", {"type": "object"})
+            task = app.repositories.tasks.create_task("确认全部真实临时任务", {"type": "object"})
             steps = [
-                app.repo.save_step(task["task_id"], {"name": f"步骤 {index}", "step_content": "async def run(ctx, inputs):\n    return ctx.result(data=inputs)\n"})
+                app.repositories.steps.save_step(task["task_id"], {"name": f"步骤 {index}", "step_content": "async def run(ctx, inputs):\n    return ctx.result(data=inputs)\n"})
                 for index in (1, 2)
             ]
             asyncio.run(scenario(app, task["task_id"], steps))

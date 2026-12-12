@@ -10,7 +10,7 @@ class EvidencePlugin(TargetPlugin):
     async def collect_context(self, provider_id, ctx, request, *, include_view=True):
         text = "with-preview" if include_view else "text-only"
         views = (ContextView("截图", "core.image", {"image_base64": "aW1hZ2U=", "mime_type": "image/png"}),) if include_view else ()
-        return ContextCollection((ContextItem("text", "text/plain", text, "demo.page"),), views)
+        return ContextCollection((ContextItem("text", "text/plain", text, "fixture.page"),), views)
 
     async def lint(self, document):
         if document["name"] == "lint-error":

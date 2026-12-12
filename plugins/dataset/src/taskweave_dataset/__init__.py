@@ -79,7 +79,7 @@ class DatasetResult:
 
 class DatasetPlugin:
     def manifest(self):
-        return {'id': 'dataset', 'name': '内部数据集', 'api_version': 1, 'package_version': '0.1.0', 'core_requires': '>=0.1,<1'}
+        return {'id': 'dataset', 'name': '内部数据集', 'api_version': 1, 'package_version': '0.1.0', 'core_requires': '>=0.0.1,<1'}
 
     def actions(self):
         return {'dataset.' + op: DatasetAction(op) for op in ('create', 'describe', 'read', 'query', 'execute')}

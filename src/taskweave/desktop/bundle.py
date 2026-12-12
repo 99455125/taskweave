@@ -7,8 +7,8 @@ import sys
 
 
 BUNDLED_PLUGINS = (
-    'playwright', 'ocr', 'tidb', 'utility', 'file', 'process', 'ssh',
-    'baota_dashboard', 'wordpress', 'uniapp', 'wechat_dev', 'pdf', 'dataset', 'excel', 'nacos',
+    'playwright', 'ocr', 'tidb', 'redis', 'utility', 'file', 'process', 'ssh',
+    'bt_panel', 'wordpress', 'uniapp', 'miniprogram', 'pdf', 'dataset', 'excel', 'nacos', 'xxl_job',
 )
 
 
@@ -64,6 +64,41 @@ def record_startup_failure(home: Path, exc: Exception) -> Path | None:
             logs.close()
     except OSError:
         return None
+
+
+def windows_main(argv=None):
+    """Windows GUI entry with visible startup diagnostics and no console."""
+    import argparse
+    from taskweave.infrastructure.sqlite_storage import default_home
+
+    parser = argparse.ArgumentParser(description='TaskWeave Windows')
+    parser.add_argument('--home')
+    parser.add_argument('--port', type=int)
+    parser.add_argument('--browser', action='store_true')
+    args = parser.parse_args(argv)
+    home = Path(args.home or default_home()).expanduser().resolve()
+    try:
+        from taskweave.desktop.launcher import launch
+        launch(home=home, port=args.port, browser=args.browser)
+    except Exception as exc:
+        import ctypes
+        from taskweave.core.validation import TaskError
+
+        code = exc.code if isinstance(exc, TaskError) else type(exc).__name__
+        log = record_startup_failure(home, exc)
+        if code == 'INSTANCE_RUNNING':
+            detail = 'TaskWeave 已在运行，请切回已打开的窗口。'
+        elif code == 'WEBVIEW2_RUNTIME_MISSING':
+            detail = '未找到可用的 WebView2，请完整解压包含 webview2 目录的程序包。'
+        elif isinstance(exc, OSError):
+            detail = '无法访问工作空间，请确认目标磁盘存在、目录可写。可通过 TASKWEAVE_HOME 或 --home 指定目录。'
+        else:
+            detail = '启动失败，请查看启动日志。'
+        diagnostic = f'日志：{log}' if log else '启动日志无法写入，请检查工作空间目录权限。'
+        ctypes.windll.user32.MessageBoxW(None, f'{detail}\n错误：{code}\n工作空间：{home}\n{diagnostic}',
+                                        'TaskWeave 无法启动', 0x10)
+        return 1
+    return 0
 
 
 def main(argv=None):

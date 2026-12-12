@@ -41,8 +41,8 @@ class LocalGenerationFlowTests(unittest.TestCase):
 
     def test_multiline_insertion_uses_statement_boundary_and_preserves_return(self):
         from taskweave.presentation.codegen import insert_fragment
-        source='async def run(ctx, inputs):\n    value = await ctx.call(\n        "demo.echo", {})\n    return ctx.result(data=value)\n'
-        changed=insert_fragment(source,'first = 1\nsecond = 2',source.index('"demo.echo"'))
+        source='async def run(ctx, inputs):\n    value = await ctx.call(\n        "fixture.echo", {})\n    return ctx.result(data=value)\n'
+        changed=insert_fragment(source,'first = 1\nsecond = 2',source.index('"fixture.echo"'))
         self.assertIn('    first = 1\n    second = 2\n    value = await',changed)
         self.assertIn('return ctx.result(data=value)',changed)
         with self.assertRaises(TaskError):insert_fragment(source,'first=1',0)

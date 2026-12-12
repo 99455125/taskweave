@@ -43,8 +43,8 @@ class RuntimePortTests(unittest.TestCase):
         from taskweave.infrastructure.run_coordinator import Coordinator
         writes = SimpleNamespace(finish_run=Mock())
         leases = SimpleNamespace(command_receipt=lambda command, run, body, action: action())
-        coordinator = Coordinator(None, None, None, None, None, None, None, '/tmp/unused',
-                                  recover=False, writes=writes, leases=leases)
+        coordinator = Coordinator(None, None, None, None, None, None, '/tmp/unused',
+                                  recover=False, queries=Mock(), events=Mock(), writes=writes, leases=leases)
         coordinator._done('run', 'PAUSED')
         writes.finish_run.assert_called_once_with('run', 'PAUSED', None, False)
         self.assertEqual(coordinator._receipt('cmd', 'run', {}, lambda: {'status': 'PAUSED'}),
@@ -52,8 +52,8 @@ class RuntimePortTests(unittest.TestCase):
 
     def test_pool_routes_trials_by_task_and_executions_by_run_using_query_only_store(self):
         from taskweave.infrastructure.coordinator_pool import CoordinatorPool
-        rows = {'a': {'run_id': 'a', 'task_id': 't', 'mode': 'TRIAL'},
-                'b': {'run_id': 'b', 'task_id': 't', 'mode': 'TRIAL'},
+        rows = {'a': {'run_id': 'a', 'task_id': 't', 'mode': 'TRIAL', 'request_json': '{}'},
+                'b': {'run_id': 'b', 'task_id': 't', 'mode': 'TRIAL', 'request_json': '{}'},
                 'c': {'run_id': 'c', 'task_id': 't', 'mode': 'EXECUTION'}}
         queries = SimpleNamespace(recover=Mock(), run=rows.__getitem__)
         created = []

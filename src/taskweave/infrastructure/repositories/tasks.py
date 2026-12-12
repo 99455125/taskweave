@@ -35,13 +35,6 @@ class TaskRepository:
         task = self.task(task_id)
         return normalize_flow(json.loads(task["graph_json"]), self.steps.steps(task_id))
 
-    def flow_is_confirmed(self, task_id):
-        task = self.task(task_id)
-        if is_linear_flow(self.flow(task_id)):
-            return True
-        return (task["flow_validation_state"] == "VALIDATED"
-                and task["flow_verified_hash"] == fingerprint(json.loads(task["graph_json"])))
-
     def save_flow(self, task_id, flow, expected_hash):
         with self.store.transaction() as db:
             self.assert_unlocked(db, task_id)
@@ -62,23 +55,9 @@ class TaskRepository:
                     yield from action_order(node['body'])
             for position, step_id in enumerate(action_order(normalized['root'])):
                 db.execute("UPDATE steps SET position=? WHERE step_id=? AND task_id=?", (position, step_id, task_id))
-            linear = is_linear_flow(normalized)
             db.execute(
-                "UPDATE tasks SET graph_json=?,flow_validation_state=?,flow_verified_hash=?,updated_at=? WHERE task_id=?",
-                (dumps(normalized), "VALIDATED" if linear else "DRAFT",
-                 fingerprint(normalized) if linear else None, now(), task_id),
-            )
-        return self.task(task_id)
-
-    def confirm_flow(self, task_id, expected_hash):
-        with self.store.transaction() as db:
-            self.assert_unlocked(db, task_id)
-            if self.definition_hash(task_id) != expected_hash:
-                raise TaskError("EDIT_CONFLICT")
-            graph = self.flow(task_id)
-            db.execute(
-                "UPDATE tasks SET flow_validation_state='VALIDATED',flow_verified_hash=?,updated_at=? WHERE task_id=?",
-                (fingerprint(graph), now(), task_id),
+                "UPDATE tasks SET graph_json=?,updated_at=? WHERE task_id=?",
+                (dumps(normalized), now(), task_id),
             )
         return self.task(task_id)
 
@@ -132,8 +111,6 @@ class TaskRepository:
         if not is_linear_flow(source_flow):
             self.save_flow(target["task_id"], remap_step_ids(source_flow, mapping),
                            self.definition_hash(target["task_id"]))
-            if self.flow_is_confirmed(task_id):
-                self.confirm_flow(target["task_id"], self.definition_hash(target["task_id"]))
         for source_step_id, target_step_id in mapping.items():
             for group in self.step_contexts.list_step_contexts(source_step_id):
                 cloned = self.step_contexts.create_step_context_group(target_step_id, group["provider_id"], group["name"], group.get("context_notes", ""))

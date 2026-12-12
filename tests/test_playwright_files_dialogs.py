@@ -30,7 +30,7 @@ class PlaywrightProtocolTests(unittest.IsolatedAsyncioTestCase):
 
 class PlaywrightFilesDialogTests(unittest.IsolatedAsyncioTestCase):
     async def test_snapshot_budget_timeout_then_close_observes_reply(self):
-        from taskweave_playwright import snapshot
+        from taskweave_playwright.locators import snapshot
         await self.page.set_content('<button id=target>采集</button>')
         await self.page.evaluate('''()=>{
             const original=Element.prototype.getAttribute;
@@ -371,7 +371,7 @@ class UploadFixturePage(BaseHTTPRequestHandler):
 class WorkerFileUploadTests(unittest.TestCase):
     def test_file_read_binding_upload_and_dialog_use_actual_worker_and_browser(self):
         from taskweave.application.service import Application
-        from taskweave.infrastructure.storage import uid
+        from taskweave.infrastructure.sqlite_storage import uid
         server = ThreadingHTTPServer(('127.0.0.1', 0), UploadFixturePage)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
@@ -381,10 +381,10 @@ class WorkerFileUploadTests(unittest.TestCase):
                 Path(root, 'upload.txt').write_text(text, encoding='utf-8')
                 for plugin in ('file', 'playwright'):
                     app.configure_plugin(plugin, True)
-                task = app.repo.create_task('临时文件到浏览器', {'type': 'object', 'properties': {
+                task = app.repositories.tasks.create_task('临时文件到浏览器', {'type': 'object', 'properties': {
                     'file_root': {'type': 'string', 'default': root},
                     'playwright_headless': {'type': 'boolean', 'default': True}}})['task_id']
-                first = app.repo.save_step(task, {'name': '读取完整文件', 'capabilities': ['file.read'],
+                first = app.repositories.steps.save_step(task, {'name': '读取完整文件', 'capabilities': ['file.read'],
                     'step_content': 'async def run(ctx, inputs):\n    document = await ctx.call("file.read", {"path":"upload.txt", "format":"base64"})\n    return ctx.result(data=document)\n'})
                 url = f'http://127.0.0.1:{server.server_port}/'
                 source = f'''async def run(ctx, inputs):
@@ -396,7 +396,7 @@ class WorkerFileUploadTests(unittest.TestCase):
     content = await ctx.call("playwright.page_text", {{"selector":"#content"}})
     return ctx.result(data={{"upload":result, "content":content["text"]}})
 '''
-                second = app.repo.save_step(task, {'name': '上传并核对文件',
+                second = app.repositories.steps.save_step(task, {'name': '上传并核对文件',
                     'capabilities': ['playwright.page_open', 'playwright.page_upload', 'playwright.page_assert_text', 'playwright.page_dialog', 'playwright.page_text'],
                     'input_schema': {'type': 'object', 'properties': {'document': {'type': 'object'}}, 'required': ['document']},
                     'bindings': {'document': {'ref': {'source': 'step', 'step_id': first['step_id'], 'output': 'data', 'pointer': ''}}},
@@ -407,7 +407,7 @@ class WorkerFileUploadTests(unittest.TestCase):
                 app.coordinator.start(run['run_id'], uid())
                 done = app.coordinator.wait(run['run_id'])
                 self.assertEqual(done['status'], 'SUCCEEDED', done['attempts'])
-                output = app.repo.read_output(run['run_id'], second['step_id'])
+                output = app.repositories.results.read_output(run['run_id'], second['step_id'])
                 self.assertEqual(output['content'], text)
                 self.assertEqual(output['upload']['total_bytes'], len(text.encode()))
                 self.assertEqual(output['upload']['files'][0]['name'], 'upload.txt')

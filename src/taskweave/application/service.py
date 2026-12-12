@@ -20,6 +20,8 @@ class Application:
         try:
             compose_application(self, model, registry_factory)
         except Exception:
+            if hasattr(self, 'storage'):
+                self.storage.unit_of_work.close()
             self.instance.close()
             raise
 
@@ -30,6 +32,7 @@ class Application:
             self.context_sessions.close()
             self.coordinator.close()
         finally:
+            self.storage.unit_of_work.close()
             self.instance.close()
 
     def __enter__(self):

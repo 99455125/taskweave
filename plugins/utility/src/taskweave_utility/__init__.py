@@ -98,7 +98,7 @@ class DecimalCalculate:
 
 class UtilityPlugin:
     def manifest(self):
-        return {"id": "utility", "api_version": 1, "package_version": "0.1.0", "core_requires": ">=0.1,<1", "dependencies": {}, "resource_descriptions": {}, "config_variables": []}
+        return {"id": "utility", "api_version": 1, "package_version": "0.1.0", "core_requires": ">=0.0.1,<1", "dependencies": {}, "resource_descriptions": {}, "config_variables": []}
 
     def actions(self):
         return {"utility.now": Now(), "utility.uuid": Uuid(), "utility.decimal": DecimalCalculate()}

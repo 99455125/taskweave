@@ -7,7 +7,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 from taskweave.core.validation import TaskError
 from taskweave.desktop.state import PlanningPageState
-from taskweave.desktop.planning import PlanningPage, _refresh_organization_controls_for_view, generation_summary, mutate_planning_capture
+from taskweave.desktop.pages.planning import PlanningPage, _refresh_organization_controls_for_view, mutate_planning_capture
+from taskweave.desktop.components.planning_generations import generation_summary
 
 
 class PlanningPageTests(unittest.TestCase):
@@ -172,7 +173,7 @@ class PlanningPageTests(unittest.TestCase):
             plan = app.dispatch('plan.create', {'name': 'import counts'})
             generation = app.planning.generations.create_generation(plan['plan_id'], plan['revision'], 'api', 'first.txt')
             for name in ('first', 'second'):
-                task = app.repo.create_task(name)
+                task = app.repositories.tasks.create_task(name)
                 app.planning.generations.mark_imported(generation['generation_id'], task['task_id'])
             client = Client(page('/planning-import-counts'))
             async def scenario():
@@ -191,7 +192,7 @@ class PlanningPageTests(unittest.TestCase):
                     await planning._refresh_generation_history(planning._planning_identity())
                     reads = [call for call in controller.call.await_args_list if call.args[0] == 'plan.generation.imports']
                     self.assertEqual(len(reads), 1, 'Unchanged generation revisions should reuse receipt counts')
-                    task = app.repo.create_task('third')
+                    task = app.repositories.tasks.create_task('third')
                     app.planning.generations.mark_imported(generation['generation_id'], task['task_id'])
                     read_receipts = planning.interaction.imports
                     planning.interaction.imports = AsyncMock(side_effect=OSError('local receipt read failed'))
@@ -402,7 +403,7 @@ class PlanningPageTests(unittest.TestCase):
         from nicegui.page import page
         from taskweave.application.service import Application
         from taskweave.desktop.controller import DesktopController
-        with tempfile.TemporaryDirectory() as home, Application(home, registry_factory='taskweave.plugins.demo:build_registry') as app:
+        with tempfile.TemporaryDirectory() as home, Application(home, registry_factory='tests._plugin_fixture:build_registry') as app:
             plan = app.dispatch('plan.create', {'name': 'plugin options'})
             client = Client(page('/planning-plugin-options'))
             async def scenario():
@@ -412,12 +413,12 @@ class PlanningPageTests(unittest.TestCase):
                     await planning.editor(plan)
                     group = next(e for e in client.elements.values() if e.props.get('aria-label') == '可用插件')
                     options = {e.text: e for e in group.descendants() if isinstance(e, ui.checkbox)}
-                    options['demo'].set_value(True)
+                    options['fixture'].set_value(True)
                     options['text'].set_value(True)
                     self.assertEqual(app.planning.get(plan['plan_id'])['plugin_ids'], [])
                     await planning.state.save_callback()
-                    self.assertEqual(app.planning.get(plan['plan_id'])['plugin_ids'], ['demo', 'text'])
-                    options['demo'].set_value(False)
+                    self.assertEqual(app.planning.get(plan['plan_id'])['plugin_ids'], ['fixture', 'text'])
+                    options['fixture'].set_value(False)
                     await planning.state.save_callback()
                     self.assertEqual(app.planning.get(plan['plan_id'])['plugin_ids'], ['text'])
             try:
@@ -644,7 +645,7 @@ class PlanningPageTests(unittest.TestCase):
             ])
             page._refresh_candidate_summary.assert_has_awaits([unittest.mock.call(identity), unittest.mock.call(identity)])
 
-        with patch("taskweave.desktop.planning.ui.notify"):
+        with patch("taskweave.desktop.pages.planning.ui.notify"):
             asyncio.run(scenario())
 
     def test_latest_generation_detail_response_does_not_update_another_plan(self):
@@ -859,7 +860,7 @@ class PlanningPageTests(unittest.TestCase):
             page = PlanningPage(controller, state, MagicMock(), repaint, AsyncMock(), AsyncMock())
             page._render_plan_list = MagicMock()
 
-            with patch("taskweave.desktop.planning.ui.notify") as notify:
+            with patch("taskweave.desktop.pages.planning.ui.notify") as notify:
                 result = await page.set_organization(plan, True, "work")
 
             self.assertFalse(result)
@@ -970,7 +971,7 @@ class PlanningPageTests(unittest.TestCase):
             self.assertEqual(history.await_count, 1)
             page.preview.assert_awaited_once()
             receipts = AsyncMock()
-            with patch("taskweave.desktop.planning.ui.notify") as notify:
+            with patch("taskweave.desktop.pages.planning.ui.notify") as notify:
                 await page.import_generation("g1", identity, receipts)
             self.assertEqual(history.await_count, 2)
             receipts.assert_awaited_once()

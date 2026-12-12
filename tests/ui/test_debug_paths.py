@@ -35,7 +35,7 @@ class DebugPathsTests(unittest.TestCase):
                    'steps': [{'step_id': sid, 'name': name} for sid, name in
                              [('a', '冻结动作 A'), ('b', '冻结动作 B')]]}),
                'attempts': list(attempts), 'flow_instances': list(instances)}
-        debug_paths.render_debug_paths(run, steps or [{'step_id': 'a', 'name': '当前草稿'}])
+        debug_paths.render_debug_paths(run)
 
     def within_client(self, callback):
         client = Client(page('/debug-paths-' + self._testMethodName))
@@ -71,9 +71,9 @@ class DebugPathsTests(unittest.TestCase):
 
     def test_empty_chosen_branch_is_taken_and_other_branch_is_skipped(self):
         async def scenario(client):
-            gate = {'id': 'gate', 'kind': 'if', 'cases': [
-                {'id': 'yes', 'condition': {'op': 'eq', 'left': {'literal': 1}, 'right': {'literal': 1}},
-                 'body': sequence('empty')}], 'default': {'id': 'no', 'body': sequence('other', action('b'))}}
+            gate = {'id': 'gate', 'kind': 'if', 'name': '条件分支', 'cases': [
+                {'id': 'yes', 'name': '分支 1', 'condition': {'op': 'eq', 'left': {'literal': 1}, 'right': {'literal': 1}},
+                 'body': sequence('empty')}], 'default': {'id': 'no', 'name': '否则', 'body': sequence('other', action('b'))}}
             self.render(sequence('main', gate), instances=[visit('/main/gate', 'gate', 'if', selected=['yes'])])
             branches = {el.props['data-branch-id']: el for el in client.elements.values()
                         if 'data-branch-id' in el.props}
@@ -85,9 +85,9 @@ class DebugPathsTests(unittest.TestCase):
 
     def test_undecided_branch_remains_pending_after_failure(self):
         async def scenario(client):
-            gate = {'id': 'gate', 'kind': 'if', 'cases': [
-                {'id': 'yes', 'condition': {'op': 'eq', 'left': {'literal': 1}, 'right': {'literal': 1}},
-                 'body': sequence('one', action('a'))}], 'default': {'id': 'no', 'body': sequence('two', action('b'))}}
+            gate = {'id': 'gate', 'kind': 'if', 'name': '条件分支', 'cases': [
+                {'id': 'yes', 'name': '分支 1', 'condition': {'op': 'eq', 'left': {'literal': 1}, 'right': {'literal': 1}},
+                 'body': sequence('one', action('a'))}], 'default': {'id': 'no', 'name': '否则', 'body': sequence('two', action('b'))}}
             self.render(sequence('main', gate), status='FAILED',
                         instances=[visit('/main/gate', 'gate', 'if', status='FAILED')])
             branches = [el for el in client.elements.values() if 'data-branch-id' in el.props]
@@ -96,7 +96,7 @@ class DebugPathsTests(unittest.TestCase):
 
     def test_loop_scope_selection_renders_actual_attempt_for_that_round(self):
         async def scenario(client):
-            root = sequence('main', {'id': 'loop', 'kind': 'foreach', 'body': sequence('body', action('a'))})
+            root = sequence('main', {'id': 'loop', 'kind': 'foreach', 'name': '列表遍历', 'body': sequence('body', action('a'))})
             self.render(root, attempts=[attempt('a', '/main/loop/0/body/a'),
                                        attempt('a', '/main/loop/1/body/a', 'FAILED')],
                         instances=[visit('/main/loop', 'loop', 'foreach', status='FAILED'),

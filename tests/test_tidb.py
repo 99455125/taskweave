@@ -7,7 +7,8 @@ import unittest
 from unittest.mock import MagicMock, patch
 from taskweave.plugins.registry import Registry
 from taskweave.core.validation import TaskError
-from taskweave_tidb import TiDBPlugin, configuration, select_sql, DatabaseAction
+from taskweave_tidb import TiDBPlugin, DatabaseAction
+from taskweave_tidb.database import configuration, select_sql
 
 
 class TiDBTests(unittest.TestCase):

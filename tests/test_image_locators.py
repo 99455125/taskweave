@@ -1,7 +1,7 @@
 import asyncio
 import unittest
 from playwright.async_api import async_playwright
-from taskweave_playwright import snapshot, locate
+from taskweave_playwright.locators import snapshot, locate
 
 
 class ImageLocators(unittest.TestCase):

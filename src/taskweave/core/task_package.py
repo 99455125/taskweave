@@ -38,9 +38,8 @@ TASK_PACKAGE_SCHEMA = {
             }, "required": ["key", "validation_state", "document"], "additionalProperties": False,
         }},
         "flow": {"type": "object"},
-        "flow_validation_state": {"enum": sorted(VALIDATION_STATES)},
         "contexts": {"type": "array", "items": {"type": "object"}},
     },
-    "required": ["format", "origin", "task", "steps", "flow", "flow_validation_state"],
+    "required": ["format", "origin", "task", "steps", "flow"],
     "additionalProperties": False,
 }

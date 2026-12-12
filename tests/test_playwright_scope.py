@@ -4,7 +4,9 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from playwright.async_api import async_playwright
 from taskweave.core.validation import TaskError, validate
-from taskweave_playwright import PlaywrightPlugin, locate, _live_context_targets
+from taskweave_playwright import PlaywrightPlugin
+from taskweave_playwright.locators import locate
+from taskweave_playwright.session import _live_context_targets
 
 
 class PlaywrightScopeTests(unittest.IsolatedAsyncioTestCase):
@@ -37,7 +39,7 @@ class PlaywrightScopeTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_default_snapshot_omits_values_but_explicit_dom_can_read_them(self):
         import json
-        from taskweave_playwright import snapshot
+        from taskweave_playwright.locators import snapshot
         await self.page.set_content('<div id="form"><input id="account" value="ordinary-input"><input type="password" value="private-password"></div>')
         data = await snapshot(self.page)
         self.assertTrue(data['elements'])
@@ -136,7 +138,7 @@ class PlaywrightScopeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(error.exception.code, 'BROWSER_TARGET_STALE')
 
     async def test_snapshot_fallback_is_executable_for_today_and_ambiguous_labels(self):
-        from taskweave_playwright import snapshot
+        from taskweave_playwright.locators import snapshot
         await self.page.locator('body').evaluate("e => e.insertAdjacentHTML('beforeend', '<div id=popup><a>今天</a></div>')")
         data = await snapshot(self.page)
         today = next(item for item in data['elements'] if item['name'] == '今天')
@@ -218,7 +220,7 @@ class PlaywrightScopeTests(unittest.IsolatedAsyncioTestCase):
             await server.wait_closed()
 
     async def test_unique_semantic_match_must_be_the_observed_element(self):
-        from taskweave_playwright import snapshot
+        from taskweave_playwright.locators import snapshot
         await self.page.set_content('<a>今天</a><a href="/other">今天</a>')
         data = await snapshot(self.page)
         first = data['elements'][0]

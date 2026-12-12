@@ -2,7 +2,13 @@
 
 调试现场通过 `step.trial.sessions` 按所选环境枚举；`step.trial` 和 `step.trial.flow` 可传 `new_session` 新建，或同时传 `session_run_id`、`expected_session_id` 选择已有现场。运行时校验类型、会话存活、环境与插件版本，两种选择互斥；共享现场使用物理资源锁串行，结果归本次试跑。精确参数与默认值以 [StepUseCases](../../src/taskweave/application/steps.py) 为准。
 
-`run.create` 的 `step_inputs` 接收按步骤分组的预填人工值，允许 `defer_inputs` 延后必录；`sequence.start`（正式）和 `sequence.trial`（调试）的 `node_inputs`、`node_step_inputs` 分别接收按调用节点分组的任务和步骤人工值。组合预填值进入运行快照及幂等指纹，不改写定义，不覆盖自动来源；实际调用时按现有规则合并。精确结构及运行时校验见 [SequenceUseCases](../../src/taskweave/application/sequences.py)。
+`run.create` 的 `step_inputs` 接收按步骤分组的预填人工值，允许 `defer_inputs` 延后必录。可用 `initial_start_step_id` 保存线性正式执行的起点，桌面稍后启动时将其作为 `run.start` 的 `start_step_id`。
+
+独立正式执行可在 `run.create` 传入布尔值 `single_step`，也可在运行未结束时通过 `run.control` 的 `set_single_step` 操作传入布尔值 `enabled` 切换。切换只保存模式，启动和继续使用 `run.start`。执行进度投影返回当前 `single_step` 状态。
+
+`sequence.start`（正式）和 `sequence.trial`（调试）的 `node_inputs`、`node_step_inputs` 分别接收按调用节点分组的任务和步骤人工值。组合预填值进入运行快照及幂等指纹，不改写定义，不覆盖自动来源；实际调用时按现有规则合并。精确结构及运行时校验见 [SequenceUseCases](../../src/taskweave/application/sequences.py)。
+
+步骤编写操作 `step.generate` 和 `step.generate_goal` 的 `contexts` 接收上下文分组列表。每组通过 `captures` 携带采集记录，每份记录通过 `items` 携带插件材料，并可通过 `preview_items` 携带预览材料。运行时校验分组结构。分组投影与材料读取见 [context_collection.py](../../src/taskweave/presentation/context_collection.py)。
 
 ## 调用形式
 
@@ -38,10 +44,10 @@ POST /api只绑定127.0.0.1，要求application/json和Bearer令牌，拒绝携�
 | plan | `plan.context.capture.append` → `planning.context_capture_append`<br>`plan.context.capture.delete` → `planning.context_capture_delete`<br>`plan.context.capture.get` → `planning.context_capture_get`<br>`plan.context.capture.label` → `planning.context_capture_label`<br>`plan.context.capture.reorder` → `planning.context_capture_reorder`<br>`plan.context.capture.replace` → `planning.context_capture_replace`<br>`plan.context.collect` → `planning.context_collect`<br>`plan.context.delete` → `planning.context_delete`<br>`plan.context.list` → `planning.context_list`<br>`plan.context.read` → `planning.context_collect`<br>`plan.context.record` → `planning.context_record`<br>`plan.context.reorder` → `planning.context_reorder`<br>`plan.context.save_batch` → `planning.context_save_batch`<br>`plan.context.targets` → `planning.context_targets`<br>`plan.context.update` → `planning.context_update`<br>`plan.copy` → `planning.copy`<br>`plan.create` → `planning.create`<br>`plan.delete` → `planning.delete`<br>`plan.generate` → `planning.generate`<br>`plan.generation.get` → `planning.generation_get`<br>`plan.generation.import` → `planning.import_generation`<br>`plan.generation.imports` → `planning.generation_imports`<br>`plan.generation.list` → `planning.generation_list`<br>`plan.generation.parse` → `planning.parse`<br>`plan.get` → `planning.get`<br>`plan.list` → `planning.list`<br>`plan.update` → `planning.update` | `plan.generate` |
 | plugin | `plugin.configure` → `configure_plugin`<br>`plugin.list` → `installed_plugins` | 无 |
 | result | `result.delete` → `runs.delete_result`<br>`result.read` → `runs.read_result` | 无 |
-| run | `run.context.sessions` → `runs.context_sessions_for_task`<br>`run.control` → `runs.control`<br>`run.create` → `runs.create`<br>`run.delete` → `runs.delete`<br>`run.events` → `runs.events`<br>`run.events.page` → `runs.event_page`<br>`run.get` → `runs.get`<br>`run.inputs` → `runs.provide_inputs`<br>`run.instances` → `runs.instances`<br>`run.list` → `runs.list`<br>`run.output` → `runs.output`<br>`run.reconcile` → `runs.reconcile`<br>`run.restart` → `runs.restart`<br>`run.start` → `runs.start`<br>`run.wait` → `runs.wait` | 无 |
-| sequence | `sequence.save/get/list/delete/start/trial` → `sequences.save/get/list/delete/start/trial`<br>`sequence.run.get/list/inputs/retry/reconcile/delete` → `sequences.run_get/run_list/run_inputs/run_retry/run_reconcile/run_delete`<br>`sequence.pause/cancel/continue` → `sequences.pause/cancel/continue_run` | 无 |
+| run | `run.context.sessions` → `runs.context_sessions_for_task`<br>`run.control` → `runs.control`<br>`run.create` → `runs.create`<br>`run.delete` → `runs.delete`<br>`run.events` → `runs.events`<br>`run.events.page` → `runs.event_page`<br>`run.get` → `runs.get`<br>`run.inputs` → `runs.provide_inputs`<br>`run.instances` → `runs.instances`<br>`run.list` → `runs.list`<br>`run.output` → `runs.output`<br>`run.reconcile` → `runs.reconcile`<br>`run.prefills.save` → `runs.save_prefills`<br>`run.restart` → `runs.restart`<br>`run.start` → `runs.start`<br>`run.wait` → `runs.wait` | 无 |
+| sequence | `sequence.save/get/list/delete/start/trial` → `sequences.save/get/list/delete/start/trial`<br>`sequence.clear_runs` → `sequences.clear_runs`<br>`sequence.trial.approve` → `sequences.approve_trial`<br>`sequence.run.get/list/inputs/retry/reconcile/delete` → `sequences.run_get/run_list/run_inputs/run_retry/run_reconcile/run_delete`<br>`sequence.pause/cancel/continue` → `sequences.pause/cancel/continue_run` | 无 |
 | step | `step.confirm` → `steps.confirm`<br>`step.confirm.manual` → `steps.confirm_manual`<br>`step.delete` → `steps.delete`<br>`step.diagnose` → `authoring.diagnose`<br>`step.generate` → `authoring.generate`<br>`step.generate_goal` → `authoring.generate_goal`<br>`step.get` → `steps.get`<br>`step.list` → `steps.list`<br>`step.reorder` → `steps.reorder`<br>`step.save` → `steps.save`<br>`step.trial` → `steps.trial`<br>`step.trial.flow` → `steps.trial_flow`<br>`step.validate` → `steps.validate` | `step.generate`, `step.generate_goal`, `step.diagnose` |
-| task | `task.clear_runs` → `tasks.clear_runs`<br>`task.copy` → `tasks.copy`<br>`task.create` → `tasks.create`<br>`task.delete` → `tasks.delete`<br>`task.export` → `tasks.export`<br>`task.flow.get` → `tasks.flow`<br>`task.flow.describe` → `tasks.describe_flow`<br>`task.flow.save` → `tasks.save_flow`<br>`task.flow.confirm` → `tasks.confirm_flow`<br>`task.get` → `tasks.get`<br>`task.import` → `tasks.import_package`<br>`task.list` → `tasks.list`<br>`task.update` → `tasks.update` | 无 |
+| task | `task.clear_runs` → `tasks.clear_runs`<br>`task.copy` → `tasks.copy`<br>`task.create` → `tasks.create`<br>`task.delete` → `tasks.delete`<br>`task.export` → `tasks.export`<br>`task.flow.get` → `tasks.flow`<br>`task.flow.describe` → `tasks.describe_flow`<br>`task.flow.save` → `tasks.save_flow`<br>`task.get` → `tasks.get`<br>`task.import` → `tasks.import_package`<br>`task.list` → `tasks.list`<br>`task.update` → `tasks.update` | 无 |
 
 ## 权威实现
 
@@ -65,4 +71,14 @@ POST /api只绑定127.0.0.1，要求application/json和Bearer令牌，拒绝携�
 
 `step.reuse` 指定来源步骤、目标任务及位置，核对来源和目标双快照，接收用户审核后的完整输入绑定。外部步骤引用不自动猜测，删除依赖通过从 bindings 中移除对应项表达。`context.capture.transfer` 指定移动或复制、采集项选择、目标步骤/组以及源目标组版本。精确签名以 [派生用例](../../src/taskweave/application/step_derivation.py)、[步骤用例](../../src/taskweave/application/steps.py)、[上下文用例](../../src/taskweave/application/contexts.py) 为准。
 
-`run.list` 返回 `sequence_run_id` 与 `sequence_execution_path`，供客户端区分独立运行与组合拥有的子运行；组合自身仍由 `sequence.run.list/get` 查询。正式与调试模式冻结在组合快照中，不能用同一启动请求 ID 交叉复用。正式组合要求所有任务/流程已确认，编排保存及调试允许未确认草稿。
+`run.list` 返回 `sequence_run_id` 与 `sequence_execution_path`，供客户端区分独立运行与组合拥有的子运行；组合自身仍由 `sequence.run.list/get` 查询。正式与调试模式冻结在组合快照中，不能用同一启动请求 ID 交叉复用。正式组合要求所有任务的步骤已确认，编排保存及调试允许未确认草稿。
+
+逐任务试跑通过 `sequence.trial(guided=true, expected_revision=…)` 选择，预期版本及推进方式进入启动幂等指纹。任务调用到达 `WAITING_CONFIRMATION` 时，`sequence.trial.approve` 使用 `sequence_run_id`、明确的 `execution_paths` 和 `command_id` 原子放行指定调用。过期路径不能放行新调用。逐任务试跑的 `sequence.run.get(projection="handoff", execution_path=…)` 返回单次调用的启动输入、映射、预填及解析错误摘要，展示值经脱敏处理。
+
+`task.clear_runs(task_id)` 清理该任务的独立执行和调试。`sequence.clear_runs(sequence_id)` 清理该组合的正式执行、调试及其子执行。两者均返回对象 ID 和 `deleted_runs`，组合的计数按顶层组合运行计算。组合清理续用单次删除的持久化清理意图，重试会继续处理剩余记录。
+
+桌面执行列表使用 `run.list` 与 `sequence.run.list` 的 `summaries=true` 投影。分页对象 `page` 接收条数 `limit`、对象 `owners`、状态 `statuses` 和搜索词 `search`。列表按时间及运行 ID 降序排列，下一页传入末行的 `before=[时间或空字符串, 运行ID]`。按 ID 更新时单独传 `run_ids`。
+
+`run.get` 和 `sequence.run.get` 的 `projection=progress` 提供当前进度，`projection=snapshot` 提供完整冻结定义。单任务进度包含冻结的步骤名称和流程结构、带有效标记的尝试及流程游标。最近命令在请求摘要中仅保留起点，供顺序流程定位当前步骤。组合进度含冻结流程结构、任务引用标识、子调用状态以及标记路径所需的控制访问和游标位置。组合输入可单独通过 `sequence.run.get` 的 `projection=inputs` 读取。`run.get` 的 `projection=results` 提供结果引用，可传 `attempt_id` 指定某次尝试。结果正文、文件及日志分别通过相应的读取操作获取，增量日志使用 `run.events.page` 的运行专属游标。
+
+`run.prefills.save(run_id, command_id, inputs, step_inputs)` 替换独立正式执行的持久预填参数，允许部分填写，保存时校验字段、类型及绑定覆盖限制。参数不自动继承运行时临时补录；已启动动作使用启动时输入，后续动作及重跑读取最新保存值。原始预填值仅通过本地执行参数编辑通道读取，不加入公开运行摘要。`run.restart` 的命令指纹包含重跑起点；结构化流程起点对应步骤首次实际访问前的检查点，恢复后按正常条件、循环推进至目标完成或流程结束。

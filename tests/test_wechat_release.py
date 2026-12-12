@@ -6,10 +6,11 @@ import threading
 import unittest
 from taskweave.core.ports import Scope, StepResult, ResultRequest
 from taskweave.core.validation import TaskError
-from taskweave.infrastructure.storage import Results, uid
-from taskweave.infrastructure.worker import PluginContext, Resources
+from taskweave.infrastructure.storage import Results
+from taskweave.infrastructure.sqlite_storage import uid
+from taskweave.infrastructure.resource_sessions import PluginContext, Resources
 from taskweave.plugins.registry import Registry
-from taskweave_wechat_dev import WechatDevPlugin
+from taskweave_miniprogram import MiniprogramPlugin
 from tests.fixtures.uniapp_project import compatible_test_node
 
 class WechatReleaseTests(unittest.IsolatedAsyncioTestCase):
@@ -21,7 +22,7 @@ class WechatReleaseTests(unittest.IsolatedAsyncioTestCase):
         sdk=self.root/'sdk'/'node_modules'/'miniprogram-ci';sdk.mkdir(parents=True)
         (sdk/'package.json').write_text('{"name":"miniprogram-ci","version":"2.1.48","main":"index.js"}')
         (sdk/'index.js').write_text((Path(__file__).parent/'fixtures/wechat_ci.cjs').read_text())
-        self.plugin=WechatDevPlugin();registry=Registry([self.plugin]);self.registry=registry
+        self.plugin=MiniprogramPlugin();registry=Registry([self.plugin]);self.registry=registry
         results=Results(self.root/'host',Scope(uid(),uid(),uid(),uid()),registry)
         self.results=results
         self.config={'project_root':str(self.project),'node_path':compatible_test_node(),'module_root':str(self.root/'sdk'),'private_key_ref':'release-key'}
@@ -29,12 +30,12 @@ class WechatReleaseTests(unittest.IsolatedAsyncioTestCase):
         self.ctx=PluginContext(results.scope,results,Resources(registry),{'wechat_release_config':self.config},{},threading.Event(),lambda k,p:self.events.append((k,p)))
         self.ctx.resolve_secret=lambda ref:'fixture-private-key'
     async def call(self,name,**inputs):
-        return await self.registry.actions['wechat_dev.'+name].execute(self.ctx,inputs)
+        return await self.registry.actions['miniprogram.'+name].execute(self.ctx,inputs)
     async def test_preview_stages_real_qr_and_upload_reports_cloud_completion(self):
         preview=await self.call('preview',page_path='pages/index/index',search_query='a=1&b=2',scene=1011)
         self.assertEqual(preview['remote_state'],'completed');self.assertEqual(preview['artifact']['media_type'],'image/png')
         self.assertGreater(preview['artifact']['size_bytes'],40)
-        refs=self.results.persist(StepResult(outputs=[ResultRequest('wechat_dev.image','preview_qr',preview['artifact'])]))
+        refs=self.results.persist(StepResult(outputs=[ResultRequest('miniprogram.image','preview_qr',preview['artifact'])]))
         self.assertTrue((self.results.root/refs[0]['locator']).read_bytes().startswith(b'\x89PNG'))
         upload=await self.call('upload',version='1.2.3')
         self.assertEqual(upload['version'],'1.2.3');self.assertEqual(upload['sub_packages'],[{'name':'__FULL__','size':42}])
@@ -55,7 +56,7 @@ class WechatReleaseTests(unittest.IsolatedAsyncioTestCase):
                 await self.call('preview',page_path='pages/index/index',search_query='a=1&b=2',scene=1011,desc=desc)
     async def test_release_actions_reject_unknown_inputs_and_automatic_retry(self):
         for name in ('preview','upload'):
-            action=self.registry.actions['wechat_dev.'+name]
+            action=self.registry.actions['miniprogram.'+name]
             self.assertEqual(action.spec.effect,'WRITE');self.assertFalse(action.spec.retry_safe)
             with self.assertRaises(TaskError):await action.execute(self.ctx,{'version':'1.2.3','shell':'bad'})
 
@@ -72,7 +73,7 @@ class WechatReleaseTests(unittest.IsolatedAsyncioTestCase):
         code=code.replace(old,base64.b64encode((Path(__file__).parent/'fixtures/wechat_ci.jpg').read_bytes()).decode());sdk.write_text(code)
         preview=await self.call('preview',page_path='pages/index/index',search_query='a=1&b=2',scene=1011)
         self.assertEqual(preview['artifact']['media_type'],'image/jpeg')
-        refs=self.results.persist(StepResult(outputs=[ResultRequest('wechat_dev.image','jpeg_qr',preview['artifact'])]))
+        refs=self.results.persist(StepResult(outputs=[ResultRequest('miniprogram.image','jpeg_qr',preview['artifact'])]))
         self.assertTrue((self.results.root/refs[0]['locator']).read_bytes().startswith(b'\xff\xd8'))
 
     async def test_timeout_does_not_retry_or_claim_remote_completion(self):
@@ -80,7 +81,7 @@ class WechatReleaseTests(unittest.IsolatedAsyncioTestCase):
         failures=await self.plugin.failure_results(self.ctx,Exception())
         self.assertEqual(failures[-1].payload['effect_state'],'UNKNOWN')
     async def test_truncated_jpeg_is_rejected(self):
-        from taskweave_wechat_dev.qrcode import image_extension
+        from taskweave_miniprogram.qrcode import image_extension
         jpeg=(Path(__file__).parent/'fixtures/wechat_ci.jpg').read_bytes()
         with self.assertRaises(TaskError):image_extension(jpeg[:-2])
         with self.assertRaises(TaskError):image_extension(jpeg+b'extra')
@@ -95,7 +96,7 @@ class WechatReleaseTests(unittest.IsolatedAsyncioTestCase):
         await self.call('preview',page_path='pages/index/index',search_query='a=1&b=2',scene=1011)
         with self.assertRaises(TaskError):await self.call('upload',version='1.2.3',desc='fail')
         failures=await self.plugin.failure_results(self.ctx,Exception())
-        files=[r for r in failures if r.handler_id=='wechat_dev.image']
+        files=[r for r in failures if r.handler_id=='miniprogram.image']
         self.assertEqual(len(files),1)
         refs=self.results.persist(StepResult(outputs=failures))
         file=next(r for r in refs if r['kind']=='file')

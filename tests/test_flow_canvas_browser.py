@@ -20,11 +20,11 @@ from taskweave.desktop.controller import DesktopController
 from taskweave.desktop.workbench import Workbench
 from taskweave.presentation.flow_editor import insert_control
 app=Application(sys.argv[1])
-library=app.repo.create_task('Library')
+library=app.repositories.tasks.create_task('Library')
 up=app.steps.save(library['task_id'],{'name':'Library producer'})
 app.steps.save(library['task_id'],{'name':'Reusable bound','step_content':'async def run(ctx, inputs):\\n    return ctx.result(data=inputs)\\n',
  'bindings':{'value':{'ref':{'source':'step','step_id':up['step_id'],'pointer':'/value'}}}})
-task=app.repo.create_task('Canvas editing')
+task=app.repositories.tasks.create_task('Canvas editing')
 a=app.steps.save(task['task_id'],{'name':'Producer','step_content':'async def run(ctx, inputs):\\n    return ctx.result(data=inputs)\\n'})
 b=app.steps.save(task['task_id'],{'name':'Consumer','step_content':a['step_content'],'bindings':{'v':{'ref':{'source':'step','step_id':a['step_id'],'pointer':''}}}})
 c=app.steps.save(task['task_id'],{'name':'Independent','step_content':a['step_content']})
@@ -63,6 +63,16 @@ class CanvasBrowserTests(unittest.TestCase):
                         page = browser.new_page(viewport={'width': 1600, 'height': 1100})
                         errors = []; page.on('pageerror', lambda e: errors.append(str(e)))
                         page.goto(url)
+                        page.get_by_role('button', name='配置条件分支', exact=True).click()
+                        page.get_by_label('节点名称', exact=True).fill('核对付款状态')
+                        page.get_by_label('节点说明（可选）', exact=True).fill('选择下一步处理方式')
+                        page.get_by_label('分支名称', exact=True).fill('已付款')
+                        page.get_by_role('button', name='保存配置', exact=True).click()
+                        canvas = page.locator('.tw-flow-canvas')
+                        expect(canvas).to_contain_text('核对付款状态')
+                        page.reload()
+                        for text in ('核对付款状态', '选择下一步处理方式', '已付款', 'true = true'):
+                            expect(canvas).to_contain_text(text)
                         consumer = page.locator('.tw-flow-node').filter(has_text='Consumer')
                         expect(consumer).to_be_visible()
                         first_gap = page.locator('.tw-flow-insert[data-parent-id="root"][data-index="0"]')

@@ -33,9 +33,11 @@ class FlowMaintenanceTests(unittest.TestCase):
         rebuild(self.source, self.target, 'control')
         self.assertEqual(self.source.read_bytes(), before)
         with closing(sqlite3.connect(self.target)) as db:
-            graph, state, verified = db.execute('SELECT graph_json,flow_validation_state,flow_verified_hash FROM tasks').fetchone()
-            self.assertEqual(json.loads(graph)['root']['children'][0]['cases'][0]['id'], 'then')
-            self.assertEqual((state, verified), ('DRAFT', None))
+            graph, = db.execute('SELECT graph_json FROM tasks').fetchone()
+            control = json.loads(graph)['root']['children'][0]
+            self.assertEqual(control['name'], '条件分支')
+            self.assertEqual((control['cases'][0]['id'], control['cases'][0]['name']), ('then', '分支 1'))
+            self.assertEqual(control['default']['name'], '否则')
             definition, digest = db.execute('SELECT definition_json,definition_hash FROM task_runs').fetchone()
             self.assertEqual(json.loads(definition)['flow'], json.loads(graph))
             self.assertEqual(json.loads(json.loads(definition)['task']['graph_json']), json.loads(graph))

@@ -264,7 +264,7 @@ class ArchiveBudgetsTests(unittest.TestCase):
 class WorkerEvidenceTests(unittest.TestCase):
  def test_actual_worker_keeps_concurrent_writes_after_later_read_failure(self):
   from taskweave.application.service import Application
-  from taskweave.infrastructure.storage import uid
+  from taskweave.infrastructure.sqlite_storage import uid
   from taskweave.plugins.registry import Registry
   from taskweave_wordpress import WordPressPlugin
   with tempfile.TemporaryDirectory() as directory:
@@ -272,17 +272,17 @@ class WorkerEvidenceTests(unittest.TestCase):
    wp.write_text('#!'+sys.executable+'\nimport sys,json\nfrom pathlib import Path\na=[x for x in sys.argv[1:] if not x.startswith("--path=") and x!="--no-color"]\nif a[:2]==["core","is-installed"]: sys.exit(0)\nif a[:2]==["config","set"]: Path(a[2]).write_text(a[3]); print("Success")\nelif a[:2]==["config","get"]: print(Path(a[2]).read_text())\nelse: print("deliberate read failure",file=sys.stderr);sys.exit(7)\n')
    wp.chmod(0o700)
    with Application(root/'host',registry_factory='tests.fixtures.wordpress_site:concurrent_worker_registry') as app:
-    env=app.repo.save_environment('WP protocol fixture',{'wordpress_mode':'local','wordpress_site_path':str(root),'wordpress_local_root':str(root),'wordpress_wp_path':str(wp)},{})['environment_id']
-    task=app.repo.create_task('WP cumulative effects')['task_id']
+    env=app.repositories.environments.save_environment('WP protocol fixture',{'wordpress_mode':'local','wordpress_site_path':str(root),'wordpress_local_root':str(root),'wordpress_wp_path':str(wp)},{})['environment_id']
+    task=app.repositories.tasks.create_task('WP cumulative effects')['task_id']
     content='async def run(ctx, inputs):\n    await ctx.call("wordpress.config_set", {"name":"FIELD_A","value":"a","role":"a"})\n    await ctx.call("wordpress.option_get", {"key":"failure","role":"a"})'
-    step=app.repo.save_step(task,{'name':'write then fail','capabilities':['wordpress.config_set','wordpress.option_get'],'step_content':content})
+    step=app.repositories.steps.save_step(task,{'name':'write then fail','capabilities':['wordpress.config_set','wordpress.option_get'],'step_content':content})
     app.confirm_step_manual(step['step_id'],step['content_hash'],environment_id=env)
     created=app.create_run(task,environment_id=env);app.coordinator.start(created['run_id'],uid())
     finished=app.coordinator.wait(created['run_id'],12)
     self.assertEqual(finished['status'],'FAILED',finished)
     attempt=finished['attempts'][0];self.assertEqual(attempt['effect_state'],'UNKNOWN')
-    refs=app.repo.repositories.results.refs_for_attempt(attempt['attempt_id']);self.assertEqual(len(refs),1)
-    stored=app.repo.read_result(refs[0]['result_id'],Registry([WordPressPlugin()]))['data']
+    refs=app.repositories.results.refs_for_attempt(attempt['attempt_id']);self.assertEqual(len(refs),1)
+    stored=app.repositories.results.read_result(refs[0]['result_id'],Registry([WordPressPlugin()]))['data']
     self.assertEqual({row['role'] for row in stored['requests']},{'a','b'})
     self.assertEqual([row['completion'] for row in stored['requests']],['completed','completed'])
     self.assertLess(len(json.dumps(stored).encode()),65536)
@@ -512,7 +512,7 @@ class CleanupWorkerEvidenceTests(unittest.TestCase):
   self._assert_worker_cleanup(94)
  def _assert_worker_cleanup(self,count):
   from taskweave.application.service import Application
-  from taskweave.infrastructure.storage import uid
+  from taskweave.infrastructure.sqlite_storage import uid
   from taskweave.plugins.registry import Registry
   from taskweave_wordpress import WordPressPlugin
   with tempfile.TemporaryDirectory() as directory:
@@ -520,16 +520,16 @@ class CleanupWorkerEvidenceTests(unittest.TestCase):
    wp.write_text('#!'+sys.executable+'\nimport sys\nfrom pathlib import Path\na=[x for x in sys.argv[1:] if not x.startswith("--path=") and x!="--no-color"]\nif a[:2]==["core","is-installed"]: sys.exit(0)\nif a[:2]==["config","set"]: Path(a[2]).write_text(a[3]);print("Success")\nelif a[:2]==["config","get"]: print("tw_" if a[2]=="table_prefix" else Path(a[2]).read_text())\nelif a[:2]==["db","tables"]: print("tw_posts")\nelif a[:2]==["db","export"]: Path(a[2]).write_bytes(b"CREATE TABLE tw_posts (id int);");print(a[2])\nelse:sys.exit(7)\n')
    wp.chmod(0o700)
    with Application(root/'host',registry_factory='tests.fixtures.wordpress_site:cleanup_failure_worker_registry') as app:
-    env=app.repo.save_environment('WP cleanup protocol fixture',{'wordpress_mode':'local','wordpress_site_path':str(root),'wordpress_local_root':str(root),'wordpress_wp_path':str(wp),'wordpress_owned_tables':['tw_posts']},{})['environment_id']
-    task=app.repo.create_task('WP cumulative cleanup failure')['task_id']
+    env=app.repositories.environments.save_environment('WP cleanup protocol fixture',{'wordpress_mode':'local','wordpress_site_path':str(root),'wordpress_local_root':str(root),'wordpress_wp_path':str(wp),'wordpress_owned_tables':['tw_posts']},{})['environment_id']
+    task=app.repositories.tasks.create_task('WP cumulative cleanup failure')['task_id']
     content='async def run(ctx, inputs):\n    for i in range('+str(count)+'):\n        await ctx.call("wordpress.config_set", {"name":"FIELD_A","value":str(i)})\n    await ctx.call("wordpress.db_export", '+repr({'path':str(root/'result.sql'),'tables':['tw_posts']})+')'
-    step=app.repo.save_step(task,{'name':'write then cleanup fail','capabilities':['wordpress.config_set','wordpress.db_export'],'step_content':content})
+    step=app.repositories.steps.save_step(task,{'name':'write then cleanup fail','capabilities':['wordpress.config_set','wordpress.db_export'],'step_content':content})
     app.confirm_step_manual(step['step_id'],step['content_hash'],environment_id=env)
     created=app.create_run(task,environment_id=env);app.coordinator.start(created['run_id'],uid())
     finished=app.coordinator.wait(created['run_id'],30)
     self.assertEqual(finished['status'],'FAILED',finished);attempt=finished['attempts'][0];self.assertEqual(attempt['effect_state'],'UNKNOWN')
-    refs=app.repo.repositories.results.refs_for_attempt(attempt['attempt_id']);self.assertEqual(len(refs),1)
-    payload=app.repo.read_result(refs[0]['result_id'],Registry([WordPressPlugin()]))['data']
+    refs=app.repositories.results.refs_for_attempt(attempt['attempt_id']);self.assertEqual(len(refs),1)
+    payload=app.repositories.results.read_result(refs[0]['result_id'],Registry([WordPressPlugin()]))['data']
     self.assertEqual([r['completion'] for r in payload['requests']],['completed']*count+['unknown','completed'])
     self.assertEqual([r['stage'] for r in payload['requests']],['config set']*count+['scratch_cleanup','db export'])
     self.assertEqual(len(payload['requests']),count+2)

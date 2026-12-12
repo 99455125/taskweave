@@ -1,5 +1,6 @@
 """Step document composition and serialized draft persistence."""
 
+import asyncio
 import json
 import io
 import tokenize
@@ -14,6 +15,7 @@ from nicegui import ui
 from taskweave.core.validation import TaskError, normalize_step
 from taskweave.desktop.contexts import context_ai_items
 from taskweave.desktop.forms import StepSchemaEditor, ValueForm
+from taskweave.desktop.components.step_text_draft import DraftCode, DraftInput, DraftTextarea, FIELDS, StepTextDraft
 
 EMPTY = "async def run(ctx, inputs):\n    return ctx.result(data=inputs)\n"
 
@@ -58,6 +60,7 @@ from taskweave.presentation.result_fields import result_fields
 class EditorApplicationPort(Protocol):
     async def call(self, operation: str, **params) -> dict | list[dict]: ...
     async def validate_step_candidate(self, document: dict) -> list[dict]: ...
+    async def trial_attempt_status(self, step_id: str, content_hash: str) -> str | None: ...
     async def previous_result(self, task_id: str, step_id: str, environment_id: str | None, *, output: str = 'data') -> object: ...
 
 
@@ -110,7 +113,6 @@ class StepEditorRenderContext:
     ai_editor: AuthoringEditorActions
     context_component: ContextMaterialsRenderer
     selected_step_control: ui.element | None = None
-    save_state: ui.label | None = None
     context_panel: ui.element | None = None
     open_debug_on_navigation: bool = False
 
@@ -159,6 +161,7 @@ class StepEditor:
         self.assistant_modes = {}
         self.flow_views = {}
         self.codegen_flows = {}
+        self.debug_builds = set()
 
     def identity(self):
         return (self.state.task_id, self.state.step_id, self.state.generation, self.page_generation())
@@ -193,9 +196,33 @@ class StepEditor:
         return self.identity() == identity
 
     def update_step_validation(self, saved):
+        confirmation = self.view.get('version_confirmation')
+        if confirmation is not None and not confirmation.is_deleted:
+            previous = self.view.get('status_step')
+            self.view['status_step'] = saved
+            source = saved.get('validation_source') if saved.get('validation_state') == 'VALIDATED' else None
+            label = {'TRIAL': '依据调试确认', 'MANUAL': '人工确认', 'IMPORTED': '导入确认'}.get(source, '待确认')
+            confirmation.set_text(f'已保存版本确认：{label}')
+            if previous is None or previous['content_hash'] != saved['content_hash']:
+                self.view['version_trial'].set_text('已保存版本调试：正在读取')
         tree = self.view.get('flow_tree')
         if tree is not None and not tree.canvas.is_deleted and saved['step_id'] in tree.steps:
             tree.set_validation(saved['step_id'], saved['validation_state'])
+
+    async def refresh_trial_evidence(self):
+        step = self.view.get('status_step')
+        label = self.view.get('version_trial')
+        if step is None or label is None or label.is_deleted:
+            return
+        identity = self.identity()
+        request = object()
+        self.view['trial_evidence_request'] = request
+        status = await self.controller.trial_attempt_status(step['step_id'], step['content_hash'])
+        if (self.identity() != identity or self.view.get('status_step') is not step
+                or self.view.get('trial_evidence_request') is not request or label.is_deleted):
+            return
+        from taskweave.desktop.components.step_debug import STATUS
+        label.set_text(f'已保存版本调试：{STATUS.get(status, "暂无有效尝试")}')
 
     async def mark_step_pending(self):
         """Reload the selected step and update editor-owned save/list controls."""
@@ -207,9 +234,9 @@ class StepEditor:
             return None
         self.state.old_step = step
         self.update_step_validation(step)
-        save_state = self.view.get("save_state")
-        if save_state and not save_state.is_deleted:
-            save_state.text = "已保存 · 待确认"
+        await self.refresh_trial_evidence()
+        if not self._is_current(identity):
+            return None
         control = self.view.get("selected_step_control")
         if control is not None and not control.is_deleted:
             control.props(remove="icon-right")
@@ -263,25 +290,19 @@ class StepEditor:
 
     def capture_view(self, ctx):
         self.view.update({name: getattr(ctx, name) for name in (
-            "selected_step_control", "save_state", "context_panel",
+            "selected_step_control", "context_panel",
         )})
 
     def own_timer(self, timer):
         self.timers.append(timer)
         return timer
 
-    def update_dirty_indicator(self, ctx, is_current):
-        """Reflect unsaved form edits against the persisted editor baseline."""
-        if not is_current() or not ctx.edit_controls:
-            return
-        try:
-            changed = normalize_step(ctx.document()) != normalize_step(ctx.old_step)
-        except (TaskError, ValueError, TypeError):
-            changed = True
-        if is_current():
-            ctx.save_state.text = "未保存修改" if changed else "已保存"
-
     def dispose(self):
+        if text := self.view.get('text_draft'):
+            text.dispose()
+        for task in self.debug_builds:
+            task.cancel()
+        self.debug_builds.clear()
         tabs = self.view.get('workspace_tabs')
         if tabs is not None:
             self.active_section = (self.state.task_id, self.state.step_id, tabs.value)
@@ -349,6 +370,11 @@ class StepEditor:
         # A concurrent edit must still fail the usual optimistic-lock check.
         ctx.old_step = deepcopy(draft['baseline']) if draft else step
         fields = draft['fields'] if draft else {}
+        # Old widgets belong to the previous render, possibly another step.
+        # Publish editable controls only after the complete new form exists.
+        ctx.edit_controls = {}
+        ctx.step_state.draft = None
+        editor_ready = False
         editor_generation = ctx.step_state.generation
         editor_step_id = ctx.step_id
         def editor_is_current():
@@ -371,7 +397,7 @@ class StepEditor:
         control_nodes = {}
         def collect_controls(node):
             if node["kind"] in {"loop", "foreach", "if"}:
-                control_nodes[node["id"]] = node["kind"]
+                control_nodes[node["id"]] = node
             if node["kind"] == "sequence":
                 for child in node["children"]:
                     collect_controls(child)
@@ -381,6 +407,10 @@ class StepEditor:
                     collect_controls(body)
             elif node["kind"] in {"loop", "foreach"}:
                 collect_controls(node["body"])
+        def control_options():
+            return {key: ('分支 ' if node['kind'] == 'if' else '循环 ') + node['name']
+                    for key, node in control_nodes.items()}
+
         collect_controls(flow["root"])
         from taskweave.presentation.flow_editor import (find_node, insert_control, move_node,
                                                         remove_control, update_control)
@@ -453,12 +483,12 @@ class StepEditor:
             if not editor_is_current():
                 return
             control_baseline = deepcopy(changes)
+            control_title.set_text(changes["name"])
             control_nodes.clear()
             collect_controls(flow['root'])
             redraw_tree()
             tree.root.style(f'zoom:{zoom.value}')
             refresh_control_status()
-            flow_status.set_text('流程已确认' if flow_description['confirmed'] else '流程待确认')
 
         async def prepare_control_leave():
             nonlocal control_form, control_baseline
@@ -485,8 +515,7 @@ class StepEditor:
                 with control_body:
                     control_form = (BranchForm if node['kind'] == 'if' else ControlForm)(node,
                         {item['step_id']: item['name'] for item in steps},
-                        {key: ('循环 ' if kind in {'loop', 'foreach'} else '分支 ') + key
-                         for key, kind in control_nodes.items()}, on_change=refresh_control_status)
+                        control_options(), on_change=refresh_control_status)
                 control_baseline = deepcopy(control_form.value())
                 refresh_control_status()
             return True
@@ -527,10 +556,9 @@ class StepEditor:
             with control_body:
                 control_form = (BranchForm if node['kind'] == 'if' else ControlForm)(node,
                     {item['step_id']: item['name'] for item in steps},
-                    {key: ('循环 ' if kind in {'loop', 'foreach'} else '分支 ') + key
-                     for key, kind in control_nodes.items()}, on_change=refresh_control_status)
+                    control_options(), on_change=refresh_control_status)
             control_baseline = deepcopy(control_form.value())
-            control_title.set_text({'if': '条件分支', 'foreach': '列表遍历', 'loop': '条件循环'}[node['kind']])
+            control_title.set_text(node['name'])
             control_status.set_text('已保存')
             editor_panel.set_visibility(False)
             control_panel.set_visibility(True)
@@ -683,15 +711,11 @@ class StepEditor:
                 with feedback_client.layout:
                     ui.notify('删除失败：' + str(exc), type='negative')
 
-        async def confirm_flow():
+        async def confirm_all_steps():
             if not await prepare_control_leave():
                 return
-            await ctx.save_editor()
-            current = await ctx.controller.call("task.flow.describe", task_id=ctx.task_id)
-            await ctx.controller.call("task.flow.confirm", task_id=ctx.task_id,
-                                      expected_hash=current["definition_hash"])
             if editor_is_current():
-                await ctx.paint()
+                await ctx.step_list.actions['confirm_all']()
         ctx.selected_step_control = None
         with ui.row().classes("tw-editor-layout w-full items-start flex-wrap lg:flex-nowrap") as editor_layout:
             with ui.column().classes("tw-panel tw-flow-panel w-full"):
@@ -727,6 +751,8 @@ class StepEditor:
                 flow_location = ui.label(tree.node_paths.get(ctx.step_id, '主流程')).classes('tw-flow-location text-xs text-gray-500')
                 tools_area = ui.column().classes('hidden')
                 await ctx.step_list.render(steps, catalog, toolbar, tools_area, show_list=False)
+                if not editor_is_current():
+                    return
                 with toolbar:
                     with ui.button('添加节点', icon='add').props('flat no-caps'):
                         with ui.menu():
@@ -757,8 +783,7 @@ class StepEditor:
                                   'borderless dense aria-label=流程缩放').classes('tw-flow-zoom')
                     ui.button(icon='unfold_less', on_click=toggle_canvas).props('flat round dense aria-label=展开或收起流程')
                 with ui.row().classes('tw-flow-footer w-full items-center justify-between'):
-                    flow_status = ui.label("流程已确认" if flow_description["confirmed"] else "流程待确认").classes("text-xs text-gray-500")
-                    ctx.button("确认流程", confirm_flow, flat=True)
+                    ctx.button("批量确认步骤", confirm_all_steps, flat=True)
                 if not editor_is_current():
                     return
                 ctx.selected_step_control = tree.selected_control
@@ -783,7 +808,14 @@ class StepEditor:
                 return
             with ui.column().classes("tw-panel tw-editor-panel tw-content w-full relative overflow-hidden")as editor_panel:
                 candidate_open = None
+                section_request = 0
+                syncing_tabs = False
                 def show_section(section):
+                    nonlocal section_request, syncing_tabs
+                    if not editor_ready or not editor_is_current():
+                        return
+                    # Synchronous section changes also supersede a pending debug load.
+                    section_request += 1
                     self.active_section = (ctx.task_id, ctx.step_id, section)
                     for key, panel in sections.items():
                         panel.set_visibility(key == section or (key == 'code' and section == 'debug'))
@@ -804,54 +836,47 @@ class StepEditor:
                     editor_layout.classes(add='tw-debug-open' if section == 'debug' else '',
                                           remove='' if section == 'debug' else 'tw-debug-open')
                     if workspace_tabs.value != section:
-                        workspace_tabs.set_value(section)
+                        syncing_tabs = True
+                        try:
+                            workspace_tabs.set_value(section)
+                        finally:
+                            syncing_tabs = False
 
-                def set_debug_layout(opening):
-                    show_section('debug' if opening else 'basic')
-
-                async def change_section(event):
-                    if not editor_is_current():
+                async def select_section(section):
+                    nonlocal section_request
+                    if not editor_ready or not editor_is_current():
                         return
-                    section = event.value
+                    section_request += 1
+                    request = section_request
                     if section == 'debug':
                         await build_debug()
-                        if not editor_is_current():
-                            return
+                    if not editor_is_current() or request != section_request:
+                        return
                     show_section(section)
                     if section == 'debug':
                         await ctx.debug_drawer.refresh()
 
-                debug_built = False
-                debug_building = False
+                def change_section(event):
+                    # Value changes fire synchronously before NiceGUI schedules the coroutine.
+                    if not syncing_tabs:
+                        return select_section(event.value)
 
-                async def toggle_debug_drawer():
-                    nonlocal debug_building
-                    if debug_building:
-                        return
-                    opening = not debug_column.visible
-                    if opening:
-                        debug_building = True
-                        debug_toggle.disable()
-                        try:
-                            await build_debug()
-                            if not editor_is_current(): return
-                        finally:
-                            debug_building = False
-                            if not debug_toggle.is_deleted: debug_toggle.enable()
-                    if not editor_is_current(): return
-                    set_debug_layout(opening)
-                    if opening:
-                        await ctx.debug_drawer.refresh()
+                debug_built = False
+                debug_drawer_built = False
+                debug_build_lock = asyncio.Lock()
 
                 def mark_dirty(_=None):
-                    if editor_is_current() and ctx.edit_controls and ctx.save_state and not ctx.save_state.is_deleted:
-                        self.sync_draft()
-                        ctx.save_state.text = '未保存修改'
+                    if editor_is_current() and ctx.edit_controls:
+                        text_draft = self.view.get('text_draft')
+                        if text_draft is None or not text_draft.applying:
+                            self.sync_draft()
 
                 assistant_key = (ctx.task_id, ctx.step_id)
                 local_codegen = None
 
                 def refresh_assistant():
+                    if not editor_ready or not editor_is_current():
+                        return
                     mode = self.assistant_modes.get(assistant_key, 'ai')
                     visible = self.active_section[2] == 'code' and mode is not None and not candidate_open
                     code_tools.set_visibility(visible)
@@ -873,10 +898,12 @@ class StepEditor:
                         with ui.column().classes('gap-0 min-w-0'):
                             step_title = ui.label(step['name']).classes("tw-step-config-title text-lg font-semibold")
                             ui.label(tree.step_paths.get(ctx.step_id, '主流程')).classes('tw-step-path text-xs text-gray-500')
-                    ui.button('AI 编写', icon='auto_awesome', on_click=lambda: (
-                        show_section('code'), choose_assistant('ai'))).props('flat dense')
-                    ctx.button("保存步骤", ctx.save_editor, primary=True)
-                    ctx.button("确认验证", lambda: ctx.ai_editor.confirm_step(ctx.paint), flat=True)
+                    async def save_explicitly():
+                        await ctx.save_editor()
+                        if editor_is_current():
+                            ui.notify('步骤已保存', type='positive')
+                    ctx.button("保存步骤", save_explicitly, primary=True)
+                    ctx.button("确认此版本", lambda: ctx.ai_editor.confirm_step(ctx.paint), flat=True)
                     with ui.button("更多", icon="more_horiz").props("flat"):
                         with ui.menu():
                             actions_menu = ctx.step_list.actions
@@ -886,10 +913,10 @@ class StepEditor:
                             ui.menu_item("复制步骤", lambda: derive_flow_step(ctx.step_id, "copy"))
                             ui.menu_item("拆分步骤", lambda: derive_flow_step(ctx.step_id, "split"))
                             ui.menu_item("删除步骤", actions_menu["delete"])
-                            ui.menu_item("确认全部步骤", actions_menu["confirm_all"])
-                    debug_toggle = ui.button("调试", icon="bug_report", on_click=toggle_debug_drawer).props(
-                        "flat dense aria-label=展开调试 title=展开调试"
-                    ).classes("tw-debug-toggle")
+                with ui.row().classes('w-full items-center gap-x-4 gap-y-1 text-xs text-gray-600'):
+                    self.view['version_trial'] = ui.label()
+                    self.view['version_confirmation'] = ui.label()
+                self.update_step_validation(step)
                 initial_section = (self.active_section[2] if self.active_section
                     and self.active_section[:2] == (ctx.task_id, ctx.step_id) else 'basic')
                 with ui.tabs(value=initial_section, on_change=change_section).classes('tw-step-workspace-tabs w-full') as workspace_tabs:
@@ -901,8 +928,6 @@ class StepEditor:
                 debug_toolbar.set_visibility(False)
                 editor_body = ui.column().classes("tw-editor-body h-full overflow-y-auto")
                 with editor_body, ui.column().classes("w-full gap-3"):
-                    with ui.row().classes("w-full justify-end items-center gap-2"):
-                        ctx.save_state = ui.label("未保存修改 · 已恢复草稿" if draft else "已保存").classes("tw-save-state text-sm text-gray-500")
                     if draft and draft['baseline']['content_hash'] != step['content_hash']:
                         ui.label('已保存的步骤版本发生变化；恢复草稿未覆盖新版本，保存时仍会检查冲突。').classes('text-sm text-amber-700')
                     sections = {}
@@ -925,16 +950,17 @@ class StepEditor:
                         action_panel = ui.column().classes('tw-action-panel w-full gap-3')
                         local_panel = ui.column().classes('tw-local-codegen w-full gap-3')
                     with basic_section:
-                        name = ui.input("步骤名称", value=fields.get('name', step["name"])).props("outlined dense").classes("w-full")
+                        name = DraftInput("步骤名称", value=fields.get('name', step["name"])).props("outlined dense").classes("w-full")
                         step_title.bind_text_from(name, 'value')
+                        name.on('update:value', js_handler=f'value => getHtmlElement({step_title.id}).textContent = value')
                         with ui.row().classes('w-full items-center justify-between gap-2'):
                             ui.label('步骤描述').classes('font-medium')
                             ctx.button('AI 生成步骤描述', ctx.ai_editor.generate_goal_dialog)
-                        step_description = ui.textarea(
+                        step_description = DraftTextarea(
                             value=fields.get('step_description', step["step_description"]),
                             placeholder='描述本步骤的前置状态、操作、成功标准、输出和展示要求',
                         ).props('outlined autogrow').classes("w-full")
-                        step_notes = ui.textarea(
+                        step_notes = DraftTextarea(
                             '步骤说明',
                             value=fields.get('step_notes', step.get('step_notes', '')),
                             placeholder='长期提供给 AI 的特殊规则，例如：点击后异步刷新表格，应以结果出现作为成功标准。',
@@ -1032,6 +1058,7 @@ class StepEditor:
                             action_form()
                         with ui.row().classes("w-full justify-end"):
                             async def insert():
+                                await self.flush_text_draft()
                                 if not selection.value:
                                     raise TaskError("CAPABILITY_UNAVAILABLE")
                                 action_id = selection.value
@@ -1049,6 +1076,7 @@ class StepEditor:
                                 if action_id not in available_actions():
                                     raise TaskError('EDIT_CONFLICT', '插件选择已变化，请重新选择动作后插入。')
                                 code.value = insert_action_source(code.value, invocation, cursor['position'])
+                                await code.finish_write()
                                 caps.value = sorted(
                                     set(caps.value or []) | {action_id.split(".", 1)[0]}
                                 )
@@ -1105,8 +1133,7 @@ class StepEditor:
                                         )
                                     with ui.row().classes("tw-input-binding-row w-full") as reference_fields:
                                         source_step = ui.select(
-                                            {**previous, **{nid: ("循环 " if kind in {"loop", "foreach"} else "分支 ") + nid
-                                                            for nid, kind in control_nodes.items()}},
+                                            {**previous, **control_options()},
                                             label="来源步骤或控制块",
                                             value=ref.get("step_id", ref.get("node_id")),
                                         ).classes("w-48")
@@ -1121,7 +1148,7 @@ class StepEditor:
                                     with ui.row().classes("tw-input-binding-projection w-full") as projection_fields:
                                         item_pointer = ui.input("逐轮投影字段（可选）", value=ref.get("item_pointer", ""))
                                         loop_node_id = ui.select(
-                                            {nid: nid for nid, kind in control_nodes.items() if kind in {"loop", "foreach"}},
+                                            {nid: node["name"] for nid, node in control_nodes.items() if node["kind"] in {"loop", "foreach"}},
                                             label="投影所属循环", value=ref.get("loop_node_id"),
                                         )
                                     preview = ui.label().classes("text-xs text-gray-500 tw-code w-full")
@@ -1147,8 +1174,8 @@ class StepEditor:
                                     mark_dirty()
                                     async def update_fields():
                                         choices = (previous if source.value == 'step' else
-                                                   {nid: nid for nid, kind in control_nodes.items()
-                                                    if kind in ({'loop', 'foreach'} if source.value == 'loop' else {'if'})})
+                                                   {nid: node['name'] for nid, node in control_nodes.items()
+                                                    if node['kind'] in ({'loop', 'foreach'} if source.value == 'loop' else {'if'})})
                                         if source.value in {'step', 'loop', 'branch'}:
                                             source_step.options = choices
                                             if source_step.value not in choices:
@@ -1231,9 +1258,13 @@ class StepEditor:
                         if draft:
                             for raw in draft['bindings']:
                                 await add_binding(raw=raw)
+                                if not editor_is_current():
+                                    return
                         else:
                             for key, binding in step["bindings"].items():
                                 await add_binding(key, binding)
+                                if not editor_is_current():
+                                    return
                         ui.button("添加绑定", on_click=lambda: add_binding()).props(
                             "outline"
                         )
@@ -1265,17 +1296,17 @@ class StepEditor:
                         debug_logs = ui.column().classes('tw-step-debug-logs w-full gap-3')
                     with code_editor_area:
                         ui.label("步骤代码").classes("text-base font-semibold")
-                        code = ui.codemirror(fields.get('code', step["step_content"]), language="Python", line_wrapping=True).classes("w-full border rounded")
+                        code = DraftCode(fields.get('code', step["step_content"]), language="Python", line_wrapping=True).classes("w-full border rounded")
                         codegen_preview = ui.column().classes('tw-codegen-preview w-full gap-3')
                         codegen_preview.set_visibility(False)
                         with ui.row().classes("w-full items-center gap-2 flex-wrap"):
                             async def lint():
+                                await self.flush_text_draft()
                                 diagnostics = await ctx.controller.validate_step_candidate(ctx.document())
                                 if not editor_is_current():
                                     return
-                                ui.notify("校验通过" if not diagnostics else document_text(diagnostics))
-                            ctx.button("校验内容", lint)
-                            ctx.button("确认验证", lambda: ctx.ai_editor.confirm_step(ctx.paint))
+                                ui.notify("代码检查通过" if not diagnostics else document_text(diagnostics))
+                            ctx.button("检查代码", lint)
                     with code_tools, ui.column().classes('tw-code-assistant w-full gap-3') as code_assistant:
                         with ui.row().classes('items-center gap-2'):
                             ui.icon('auto_awesome').classes('text-primary')
@@ -1334,34 +1365,51 @@ class StepEditor:
                 return ctx.document()
             local_codegen = StepCodeGenerator(local_flow, ctx.controller, local_panel, codegen_preview, code,
                 step_id=ctx.step_id, document=codegen_document, current=editor_is_current,
-                changed=mark_dirty, show_contexts=lambda: show_section('contexts'))
+                changed=mark_dirty, show_contexts=lambda: show_section('contexts'), flush=self.flush_text_draft)
             self.view['local_codegen'] = local_codegen
 
+            async def refresh_binding_fields(_=None):
+                for refresh in list(binding_refreshers):
+                    if not editor_is_current():
+                        return
+                    await refresh()
+
             async def build_debug():
-                nonlocal debug_built
-                if debug_built:
-                    return
-                debug_built = await ctx.debug_drawer.render(
-                    debug_column, step, ctx.old_step, current=editor_is_current,
-                    toolbar_host=debug_toolbar, logs_host=debug_logs,
-                )
-                if debug_built:
-                    async def refresh_binding_fields(_=None):
-                        for refresh in list(binding_refreshers):
-                            await refresh()
-                    self.view['trial_environment'].on_value_change(refresh_binding_fields)
-                    await refresh_binding_fields()
-                    self.capture_view(ctx)
+                nonlocal debug_built, debug_drawer_built
+                async with debug_build_lock:
+                    if debug_built or not editor_is_current():
+                        return
+                    task = asyncio.current_task()
+                    self.debug_builds.add(task)
+                    try:
+                        if not debug_drawer_built:
+                            built = await ctx.debug_drawer.render(
+                                debug_column, step, ctx.old_step, current=editor_is_current,
+                                toolbar_host=debug_toolbar, logs_host=debug_logs,
+                            )
+                            if not built or not editor_is_current():
+                                return
+                            self.view['trial_environment'].on_value_change(refresh_binding_fields)
+                            debug_drawer_built = True
+                        # A field lookup failure can retry without recreating inputs or pollers.
+                        await refresh_binding_fields()
+                        if not editor_is_current():
+                            return
+                        debug_built = True
+                        self.capture_view(ctx)
+                    except asyncio.CancelledError:
+                        if editor_is_current():
+                            raise
+                    finally:
+                        self.debug_builds.discard(task)
 
             async def open_debug():
-                await build_debug()
-                if editor_is_current():
-                    show_section('debug')
-                    await ctx.debug_drawer.refresh()
+                await select_section('debug')
 
             self.view['open_debug'] = open_debug
 
-            show_section(initial_section if initial_section != 'debug' else 'code')
+            if not editor_is_current():
+                return
             ctx.edit_controls = {
                 "name": name,
                 "step_description": step_description,
@@ -1375,6 +1423,9 @@ class StepEditor:
                 "timeout": timeout,
                 "bindings": binding_rows,
             }
+            self.view['text_draft'] = StepTextDraft(ctx.edit_controls, ctx.old_step)
+            editor_ready = True
+            show_section(initial_section if initial_section != 'debug' else 'code')
             self.sync_draft()
             if selected in control_nodes:
                 await configure_control(selected)
@@ -1384,12 +1435,49 @@ class StepEditor:
         if editor_is_current():
             ctx.step_state.reload_draft = None
             self.capture_view(ctx)
+            await self.refresh_trial_evidence()
+            if not editor_is_current():
+                return
             if ctx.open_debug_on_navigation or initial_section == 'debug':
-                await build_debug()
-                if editor_is_current():
-                    set_debug_layout(True)
-                    await ctx.debug_drawer.refresh()
+                await open_debug()
 
+
+    async def flush_text_draft(self):
+        text = self.view.get('text_draft')
+        if text is None:
+            return
+        async with text.lock:
+            before = {key: control.value for key, control in text.controls.items()}
+            captured = await text.read(self.state.old_step['content_hash'])
+            if captured is None:
+                return
+            if self.view.get('text_draft') is not text or any(
+                    control.value != before[key] for key, control in text.controls.items()):
+                raise TaskError('EDITOR_CHANGED', '步骤编辑器已变化，请重新操作。')
+            if not text.recovery_checked and captured.get('baseline') is not None:
+                # Reloaded local text keeps the version on which it was written.
+                self.state.old_step = {**self.state.old_step, 'content_hash': captured['hash'],
+                                       **{field: captured['baseline'][key] for key, field in FIELDS.items()}}
+            text.recovery_checked = True
+            if captured['fields'] == before:
+                return
+            text.applying = True
+            try:
+                for key, control in text.controls.items():
+                    control.accept_browser_value(captured['fields'][key])
+            finally:
+                text.applying = False
+            self.sync_draft()
+
+    def acknowledge_text_save(self, saved):
+        text = self.view.get('text_draft')
+        if text is not None:
+            text.acknowledge(saved)
+
+    def discard_text_draft(self):
+        text = self.view.get('text_draft')
+        if text is not None:
+            text.discard()
 
     def sync_draft(self):
         """Translate widget input into plain values at the framework boundary."""
@@ -1415,6 +1503,10 @@ class StepEditor:
 
     def document(self):
         from taskweave.presentation.editor import document_from_draft
+        if not self.state.edit_controls:
+            raise TaskError('EDITOR_NOT_READY', '步骤编辑器尚未完成加载，请重新打开该步骤后再保存。')
+        if self.state.old_step and self.state.old_step['step_id'] != self.state.step_id:
+            raise TaskError('EDITOR_CHANGED', '步骤已切换，请重新打开当前步骤后再保存。')
         if self.state.draft is None:
             self.sync_draft()
         return document_from_draft(self.state.old_step, self.state.draft)

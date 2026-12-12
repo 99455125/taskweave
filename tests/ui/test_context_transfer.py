@@ -35,10 +35,10 @@ class ContextTransferUITests(unittest.TestCase):
         from taskweave.desktop.controller import DesktopController
         from taskweave.desktop.state import ContextPageState
         with tempfile.TemporaryDirectory() as home, Application(home, registry_factory='tests.test_context_targets_runtime:build_registry') as app:
-            task = app.repo.create_task('Transfer')
-            step = app.repo.save_step(task['task_id'], {'name': 'Source', 'step_content': 'pass', 'capabilities': ['demo.echo']})
-            target = app.repo.save_step(task['task_id'], {'name': 'Target', 'step_content': 'pass', 'capabilities': ['demo.echo']})
-            group = app.contexts.save_batch(step['step_id'], None, None, 'demo.page', 'Evidence', '', [
+            task = app.repositories.tasks.create_task('Transfer')
+            step = app.repositories.steps.save_step(task['task_id'], {'name': 'Source', 'step_content': 'pass', 'capabilities': ['fixture.echo']})
+            target = app.repositories.steps.save_step(task['task_id'], {'name': 'Target', 'step_content': 'pass', 'capabilities': ['fixture.echo']})
+            group = app.contexts.save_batch(step['step_id'], None, None, 'fixture.page', 'Evidence', '', [
                 {'capture': {'items': [{'content': str(n)}]}, 'label': str(n)} for n in range(2)])['group']
             controller = DesktopController(app)
             state = ContextPageState()

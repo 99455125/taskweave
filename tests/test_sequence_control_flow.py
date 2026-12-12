@@ -6,6 +6,7 @@ from unittest.mock import patch
 from tests._core_fixture import CoreFixture
 from taskweave.application.service import Application
 from taskweave.core.validation import TaskError
+from taskweave.presentation.execution_paths import ExecutionPaths
 
 
 def sequence(identifier, *children):
@@ -18,7 +19,7 @@ def action(identifier):
 
 class SequenceControlFlowTests(CoreFixture):
     def task_node(self, identifier, inputs=None):
-        task = self.app.repo.create_task(identifier)["task_id"]
+        task = self.app.repositories.tasks.create_task(identifier)["task_id"]
         step = self.step(task, input_schema={"type": "object", "properties": {key: {} for key in (inputs or {})}},
                          source="async def run(ctx, inputs):\n    return ctx.result(data=inputs)\n")
         self.app.confirm_step_manual(step["step_id"], step["content_hash"])
@@ -34,11 +35,107 @@ class SequenceControlFlowTests(CoreFixture):
             time.sleep(.02)
         self.fail("combination timed out")
 
+    def test_guided_parallel_approval_is_scoped_and_join_waits_for_a_new_approval(self):
+        self.app.coordinator.set_max_concurrency(1)
+        first, first_step = self.task_node("ask")
+        step = self.app.steps.get(first_step)
+        self.app.steps.save(first["task_id"], {**step, "input_schema": {
+            "type": "object", "properties": {"value": {}}, "required": ["value"]}},
+            first_step, step["content_hash"])
+        second, _ = self.task_node("free")
+        joined, _ = self.task_node("join")
+        yes = {"op": "eq", "left": {"literal": True}, "right": {"literal": True}}
+        both = {"id": "both", "kind": "if", "name": "并行", "parallel": True, "cases": [
+            {"id": "left", "name": "左路", "condition": yes, "body": sequence("left-body", action("ask"))},
+            {"id": "right", "name": "右路", "condition": yes, "body": sequence("right-body", action("free"))}],
+            "default": {"id": "else", "name": "否则", "body": sequence("fallback")}}
+        saved = self.app.sequences.save("Guided parallel", [first, second, joined], {},
+                                        flow={"version": 2, "root": sequence("root", both, action("join"))})
+        owner = self.app.sequences.trial(saved["sequence_id"], "guided-parallel", {}, guided=True)["sequence_run_id"]
+        waiting = self.wait_sequence(owner)
+        self.assertEqual(waiting["status"], "WAITING_CONFIRMATION")
+        by_node = {item["node_id"]: item for item in waiting["nodes"]}
+        left, right = by_node["ask"], by_node["free"]
+        self.assertEqual({item["status"] for item in (left, right)}, {"WAITING_CONFIRMATION"})
+        with self.assertRaises(TaskError):
+            self.app.sequences.approve_trial(owner, [right["execution_path"], "/not-a-call"], "invalid-batch")
+        unchanged = self.app.sequences.run_get(owner)
+        self.assertTrue(all(item["status"] == "WAITING_CONFIRMATION" for item in unchanged["nodes"]))
+        self.app.sequences.approve_trial(owner, [left["execution_path"]], "approve-left")
+        waiting = self.wait_sequence(owner)
+        self.assertEqual(waiting["status"], "WAITING_INPUT")
+        self.assertEqual(self.app.runs.get(right["run_id"])["attempts"], [])
+        self.app.sequences.approve_trial(owner, [right["execution_path"]], "approve-right")
+        waiting = self.wait_sequence(owner)
+        self.assertEqual({item["node_id"]: item["status"] for item in waiting["nodes"]},
+                         {"ask": "WAITING_INPUT", "free": "SUCCEEDED"})
+        self.app.sequences.run_inputs(owner, "supply-left", {"value": 2}, execution_path=left["execution_path"])
+        waiting = self.wait_sequence(owner)
+        self.assertEqual(waiting["status"], "WAITING_CONFIRMATION")
+        later = next(item for item in waiting["nodes"] if item["node_id"] == "join")
+        self.assertEqual(self.app.runs.get(later["run_id"])["attempts"], [])
+        self.app.sequences.approve_trial(owner, [later["execution_path"]], "approve-join")
+        self.assertEqual(self.wait_sequence(owner)["status"], "SUCCEEDED")
+
+    def test_guided_loop_requires_confirmation_for_each_occurrence_of_the_same_task(self):
+        node, step_id = self.task_node("visit", {"value": {
+            "kind": "loop", "node_id": "each", "field": "index", "pointer": ""}})
+        flow = {"version": 2, "root": sequence("root", {
+            "id": "each", "kind": "foreach", "name": "订单列表", "items": {"literal": [4, 8]},
+            "body": sequence("body", action("visit"))})}
+        saved = self.app.sequences.save("Guided loop", [node], {}, flow=flow)
+        owner = self.app.sequences.trial(saved["sequence_id"], "guided-loop", {}, guided=True)["sequence_run_id"]
+        first, = self.wait_sequence(owner)["nodes"]
+        self.app.sequences.approve_trial(owner, [first["execution_path"]], "approve-round-one")
+        first, second = self.wait_sequence(owner)["nodes"]
+        self.assertEqual(first["status"], "SUCCEEDED")
+        self.assertEqual(second["status"], "WAITING_CONFIRMATION")
+        self.assertEqual(first["node_id"], second["node_id"])
+        self.assertNotEqual(first["execution_path"], second["execution_path"])
+        preview = self.app.sequences.run_get(owner, projection="handoff", execution_path=second["execution_path"])
+        self.assertEqual(preview["step_inputs"], {step_id: {"value": 1}})
+        with self.assertRaises(TaskError):
+            self.app.sequences.approve_trial(owner, [second["execution_path"]], "approve-round-one")
+        self.assertEqual(self.app.runs.get(second["run_id"])["attempts"], [])
+        self.app.sequences.approve_trial(owner, [second["execution_path"]], "approve-round-two")
+        self.assertEqual(self.wait_sequence(owner)["status"], "SUCCEEDED")
+
+    def test_pending_input_in_one_lane_allows_other_lane_to_finish_control_batches(self):
+        first, first_step = self.task_node('needs-input')
+        step = self.app.steps.get(first_step)
+        updated = self.app.steps.save(first['task_id'], {**step, 'input_schema': {
+            'type': 'object', 'properties': {'required_value': {}}, 'required': ['required_value']}},
+            first_step, step['content_hash'])
+        self.app.confirm_step_manual(first_step, updated['content_hash'])
+        second, _ = self.task_node('independent')
+        yes = {'op': 'eq', 'left': {'literal': True}, 'right': {'literal': True}}
+        control = {'id': 'batch', 'kind': 'foreach', 'name': '列表遍历', 'items': {'literal': list(range(900))},
+                   'body': sequence('empty-body')}
+        choice = {'id': 'choice', 'kind': 'if', 'name': '条件分支', 'parallel': True, 'cases': [
+            {'id': 'input', 'name': '分支 1', 'condition': yes, 'body': sequence('input-body', action('needs-input'))},
+            {'id': 'automatic', 'name': '分支 2', 'condition': yes, 'body': sequence('automatic-body', control, action('independent'))}],
+            'default': {'id': 'other', 'name': '否则', 'body': sequence('other-body')}}
+        saved = self.app.sequences.save('Independent branches', [first, second], {}, flow={
+            'version': 2, 'root': sequence('root', choice)})
+        run = self.app.sequences.start(saved['sequence_id'], 'separate-batches', {})
+        waiting = self.wait_sequence(run['sequence_run_id'])
+        self.assertEqual(waiting['status'], 'WAITING_INPUT')
+        self.assertEqual({node['node_id']: node['status'] for node in waiting['nodes']},
+                         {'needs-input': 'WAITING_INPUT', 'independent': 'SUCCEEDED'})
+        progress = self.app.sequences.run_get(waiting['sequence_run_id'], projection='progress')
+        graph = progress['snapshot']['flow']
+        paths = ExecutionPaths(graph, dict(progress, attempts=[
+            dict(member, valid=True, step_id=member['node_id']) for member in progress['nodes']
+        ]))
+        self.assertEqual(paths.branches['input-body'].state, 'taken')
+        self.assertEqual(paths.branches['automatic-body'].state, 'taken')
+        self.assertEqual(paths.branches['other-body'].state, 'skipped')
+
     def test_foreach_creates_distinct_children_and_resolves_current_item(self):
         node, step_id = self.task_node("visit", {"value": {
             "kind": "loop", "node_id": "each", "field": "item", "pointer": ""}})
         flow = {"version": 2, "root": sequence("root", {
-            "id": "each", "kind": "foreach", "items": {"literal": [4, 8]},
+            "id": "each", "kind": "foreach", "name": "列表遍历", "items": {"literal": [4, 8]},
             "body": sequence("body", action("visit")), "max_items": 5})}
         saved = self.app.sequences.save("Each", [node], {"type": "object"}, flow=flow)
         self.assertEqual(self.app.sequences.get(saved["sequence_id"])["flow"], flow)
@@ -48,11 +145,20 @@ class SequenceControlFlowTests(CoreFixture):
         self.assertEqual([n['task_id'] for n in done['nodes']], [node['task_id']] * 2)
         self.assertEqual(len({n["run_id"] for n in done["nodes"]}), 2)
         self.assertEqual([self.app.runs.output(n["run_id"], step_id)["value"] for n in done["nodes"]], [4, 8])
+        progress = self.app.sequences.run_get(done['sequence_run_id'], projection='progress')
+        frozen = progress['snapshot']
+        self.assertEqual(frozen['nodes'], [{'node_id': 'visit', 'task_id': node['task_id']}])
+        self.assertNotIn('items', frozen['flow']['root']['children'][0])
+        paths = ExecutionPaths(frozen['flow'], dict(progress, attempts=[
+            dict(member, valid=True, step_id=member['node_id']) for member in progress['nodes']
+        ]), scope='/root/each/1')
+        self.assertEqual(paths.returns['each'].state, 'pending')
+        self.assertEqual([item['run_id'] for item in paths.attempts('visit')], [done['nodes'][1]['run_id']])
 
     def test_while_zero_iterations_does_not_create_child(self):
         node, _ = self.task_node("never")
         flow = {"version": 2, "root": sequence("root", {
-            "id": "repeat", "kind": "loop", "mode": "while",
+            "id": "repeat", "kind": "loop", "name": "条件循环", "mode": "while",
             "condition": {"op": "eq", "left": {"literal": False}, "right": {"literal": True}},
             "body": sequence("body", action("never")), "max_iterations": 3})}
         saved = self.app.sequences.save("Zero", [node], {"type": "object"}, flow=flow)
@@ -67,7 +173,7 @@ class SequenceControlFlowTests(CoreFixture):
             "kind": "output", "node_id": "visit", "step_id": step_id,
             "output": "data", "pointer": "", "item_pointer": "/value", "loop_node_id": "repeat"}})
         flow = {"version": 2, "root": sequence("root", {
-            "id": "repeat", "kind": "loop", "mode": "until", "max_iterations": 3,
+            "id": "repeat", "kind": "loop", "name": "条件循环", "mode": "until", "max_iterations": 3,
             "condition": {"op": "gte", "left": {"ref": {
                 "source": "node", "node_id": "visit", "step_id": step_id,
                 "output": "data", "pointer": "/value"}}, "right": {"literal": 1}},
@@ -81,7 +187,7 @@ class SequenceControlFlowTests(CoreFixture):
     def test_reopen_after_child_success_consumes_once_and_continues_next_round(self):
         node, step_id = self.task_node('visit', {'value': {
             'kind': 'loop', 'node_id': 'each', 'field': 'item', 'pointer': ''}})
-        flow = {'version': 2, 'root': sequence('root', {'id': 'each', 'kind': 'foreach',
+        flow = {'version': 2, 'root': sequence('root', {'id': 'each', 'kind': 'foreach', 'name': '列表遍历',
             'items': {'literal': [4, 8]}, 'body': sequence('body', action('visit'))})}
         saved = self.app.sequences.save('Recover', [node], {'type': 'object'}, flow=flow)
         run = self.app.sequences.prepare_start(saved['sequence_id'], 'recover-loop', {})
@@ -94,7 +200,7 @@ class SequenceControlFlowTests(CoreFixture):
         self.app.runs._managed_start(child_id, 'first-round')
         self.assertEqual(self.app.coordinator.wait(child_id)['status'], 'SUCCEEDED')
         self.app.close()
-        self.app = Application(self.home, registry_factory='taskweave.plugins.demo:build_registry')
+        self.app = Application(self.home, registry_factory='tests._plugin_fixture:build_registry')
         done = self.wait_sequence(run['sequence_run_id'])
         self.assertEqual(done['status'], 'SUCCEEDED', done)
         self.assertEqual(len(done['nodes']), 2)
@@ -108,7 +214,7 @@ class SequenceControlFlowTests(CoreFixture):
         self.app.confirm_step_manual(step['step_id'], step['content_hash'])
         node = {'node_id': 'visit', 'task_id': task, 'environment_id': None, 'inputs': {},
                 'step_inputs': {step['step_id']: {'value': {'kind': 'loop', 'node_id': 'each', 'field': 'item', 'pointer': ''}}}}
-        flow = {'version': 2, 'root': sequence('root', {'id': 'each', 'kind': 'foreach',
+        flow = {'version': 2, 'root': sequence('root', {'id': 'each', 'kind': 'foreach', 'name': '列表遍历',
                 'items': {'literal': [0, 1]}, 'body': sequence('body', action('visit'))})}
         saved = self.app.sequences.save('Retry round', [node], {'type': 'object'}, flow=flow)
         run = self.wait_sequence(self.app.sequences.start(saved['sequence_id'], 'retry-round', {})['sequence_run_id'])
@@ -126,7 +232,7 @@ class SequenceControlFlowTests(CoreFixture):
     def test_stopped_combination_rejects_new_exact_path_input_command(self):
         for operation in ('cancel', 'pause'):
             with self.subTest(operation=operation):
-                task = self.app.repo.create_task('Wait', {'type': 'object', 'properties': {'value': {'type': 'integer'}}, 'required': ['value']})['task_id']
+                task = self.app.repositories.tasks.create_task('Wait', {'type': 'object', 'properties': {'value': {'type': 'integer'}}, 'required': ['value']})['task_id']
                 step = self.step(task)
                 self.app.confirm_step_manual(step['step_id'], step['content_hash'])
                 node = {'node_id': 'wait', 'task_id': task, 'environment_id': None, 'inputs': {}, 'step_inputs': {}}
@@ -161,7 +267,7 @@ class SequenceControlFlowTests(CoreFixture):
 
     def test_frozen_unreached_task_remains_protected_after_definition_deleted(self):
         node, _ = self.task_node('unreached')
-        flow = {'version': 2, 'root': sequence('root', {'id': 'each', 'kind': 'foreach',
+        flow = {'version': 2, 'root': sequence('root', {'id': 'each', 'kind': 'foreach', 'name': '列表遍历',
                 'items': {'literal': 42}, 'body': sequence('body', action('unreached'))})}
         saved = self.app.sequences.save('Control error', [node], {'type': 'object'}, flow=flow)
         run = self.wait_sequence(self.app.sequences.start(saved['sequence_id'], 'control-error', {})['sequence_run_id'])
@@ -173,21 +279,20 @@ class SequenceControlFlowTests(CoreFixture):
             self.app.tasks.delete(node['task_id'])
 
     def _assert_child_loop_projection(self, outer_id="outer", projection_scope=None):
-        task = self.app.repo.create_task('Producer', {'type': 'object', 'properties': {'base': {'type': 'integer'}}})['task_id']
+        task = self.app.repositories.tasks.create_task('Producer', {'type': 'object', 'properties': {'base': {'type': 'integer'}}})['task_id']
         step = self.step(task, source="async def run(ctx, inputs):\n    return ctx.result(data={'value': inputs['base'] + inputs['item']})\n",
             input_schema={'type': 'object', 'properties': {'base': {'type': 'integer'}, 'item': {'type': 'integer'}}},
             bindings={'base': {'ref': {'source': 'task', 'pointer': '/base'}},
                       'item': {'ref': {'source': 'loop', 'node_id': 'inner', 'field': 'item', 'pointer': ''}}})
         self.app.confirm_step_manual(step['step_id'], step['content_hash'])
-        child_flow = {'version': 2, 'root': sequence('root', {'id': 'inner', 'kind': 'foreach',
+        child_flow = {'version': 2, 'root': sequence('root', {'id': 'inner', 'kind': 'foreach', 'name': '列表遍历',
                      'items': {'literal': [2, 3]}, 'body': sequence('inner-body', action(step['step_id']))})}
-        self.app.repo.tasks.save_flow(task, child_flow, self.app.repo.tasks.definition_hash(task))
-        self.app.repo.tasks.confirm_flow(task, self.app.repo.tasks.definition_hash(task))
+        self.app.repositories.tasks.save_flow(task, child_flow, self.app.repositories.tasks.definition_hash(task))
         producer = {'node_id': 'producer', 'task_id': task, 'environment_id': None,
                     'inputs': {'base': {'kind': 'loop', 'node_id': outer_id, 'field': 'item', 'pointer': ''}}, 'step_inputs': {}}
         consumer, consumer_step = self.task_node('consumer', {'values': {'kind': 'output', 'node_id': 'producer',
                 'step_id': step['step_id'], 'output': 'data', 'pointer': '', 'item_pointer': '/value', 'loop_node_id': 'inner', **({'projection_scope': projection_scope} if projection_scope else {})}})
-        flow = {'version': 2, 'root': sequence('root', {'id': outer_id, 'kind': 'foreach', 'items': {'literal': [10, 20]},
+        flow = {'version': 2, 'root': sequence('root', {'id': outer_id, 'kind': 'foreach', 'name': '列表遍历', 'items': {'literal': [10, 20]},
                     'body': sequence('outer-body', action('producer'), action('consumer'))})}
         saved = self.app.sequences.save('Nested projection', [producer, consumer], {'type': 'object'}, flow=flow)
         run = self.wait_sequence(self.app.sequences.start(saved['sequence_id'], 'nested-projection', {})['sequence_run_id'])
@@ -212,9 +317,9 @@ class SequenceParallelTests(CoreFixture):
 
     def timed_node(self, name, seconds=.5):
         task = self.task()
-        step = self.step(task, source='async def run(ctx, inputs):\n    value = await ctx.call("demo.timed", inputs)\n    return ctx.result(data=value)\n',
+        step = self.step(task, source='async def run(ctx, inputs):\n    value = await ctx.call("fixture.timed", inputs)\n    return ctx.result(data=value)\n',
                          input_schema={"type": "object", "properties": {"seconds": {"type": "number"}}},
-                         capabilities=["demo.timed"])
+                         capabilities=["fixture.timed"])
         self.app.confirm_step_manual(step["step_id"], step["content_hash"])
         node = {"node_id": name, "task_id": task, "environment_id": None, "inputs": {},
                 "step_inputs": {step["step_id"]: {"seconds": {"kind": "literal", "value": seconds}}}}
@@ -222,10 +327,10 @@ class SequenceParallelTests(CoreFixture):
 
     def install(self, parallel):
         nodes, steps = zip(*(self.timed_node(name, .7 if name != "join" else 0) for name in ("a", "b", "join")))
-        choose = {"id": "choose", "kind": "if", "parallel": parallel,
-                  "cases": [{"id": name + "-case", "condition": {"op": "eq", "left": {"literal": True}, "right": {"literal": True}},
+        choose = {"id": "choose", "kind": "if", "name": "条件分支", "parallel": parallel,
+                  "cases": [{"id": name + "-case", "name": name, "condition": {"op": "eq", "left": {"literal": True}, "right": {"literal": True}},
                              "body": sequence(name + "-body", action(name))} for name in ("a", "b")],
-                  "default": {"id": "fallback", "body": sequence("fallback-body")}}
+                  "default": {"id": "fallback", "name": "否则", "body": sequence("fallback-body")}}
         saved = self.app.sequences.save("Conditional", list(nodes), {"type": "object"},
                                         flow={"version": 2, "root": sequence("root", choose, action("join"))})
         return saved, dict(zip(("a", "b", "join"), steps))
@@ -300,14 +405,14 @@ class SequenceParallelTests(CoreFixture):
     def test_multiple_waiting_branches_require_exact_input_target(self):
         nodes = []
         for name in ("a", "b"):
-            task = self.app.repo.create_task(name, {"type": "object", "properties": {"value": {"type": "integer"}}, "required": ["value"]})["task_id"]
+            task = self.app.repositories.tasks.create_task(name, {"type": "object", "properties": {"value": {"type": "integer"}}, "required": ["value"]})["task_id"]
             step = self.step(task)
             self.app.confirm_step_manual(step["step_id"], step["content_hash"])
             nodes.append({"node_id": name, "task_id": task, "environment_id": None, "inputs": {}, "step_inputs": {}})
-        choose = {"id": "choose", "kind": "if", "parallel": True,
-                  "cases": [{"id": name, "condition": {"op": "eq", "left": {"literal": True}, "right": {"literal": True}},
+        choose = {"id": "choose", "kind": "if", "name": "条件分支", "parallel": True,
+                  "cases": [{"id": name, "name": name, "condition": {"op": "eq", "left": {"literal": True}, "right": {"literal": True}},
                              "body": sequence(name + "-body", action(name))} for name in ("a", "b")],
-                  "default": {"id": "fallback", "body": sequence("fallback-body")}}
+                  "default": {"id": "fallback", "name": "否则", "body": sequence("fallback-body")}}
         saved = self.app.sequences.save("Wait", nodes, {"type": "object"}, flow={"version": 2, "root": sequence("root", choose)})
         waiting = self.wait_sequence(self.app.sequences.start(saved["sequence_id"], "multiple-wait", {})["sequence_run_id"])
         self.assertEqual(waiting["status"], "WAITING_INPUT", waiting)
@@ -334,7 +439,7 @@ class SequenceLiteralPayloadTests(CoreFixture):
                 {"literal": {"ref": {"source": "untrusted-data"}}, "items": [{"ref": []}]}]
 
     def make_flow(self, values):
-        return {"version": 2, "root": sequence("root", {"id": "each", "kind": "foreach",
+        return {"version": 2, "root": sequence("root", {"id": "each", "kind": "foreach", "name": "列表遍历",
             "items": {"literal": values}, "body": sequence("body", action("visit"))})}
 
     def test_literal_payloads_validate_and_translate_without_interpreting_ref_keys(self):
@@ -377,10 +482,10 @@ class SequenceLiteralPayloadTests(CoreFixture):
         from taskweave.core.sequence_flow import machine_flow
         source, source_step = self.task_node("source")
         visit, _ = self.task_node("visit")
-        group = {"id": "choice", "kind": "if", "parallel": False,
-                 "cases": [{"id": "literal", "condition": {"op": "eq", "left": {"literal": self.payloads()[0]},
+        group = {"id": "choice", "kind": "if", "name": "条件分支", "parallel": False,
+                 "cases": [{"id": "literal", "name": "分支 1", "condition": {"op": "eq", "left": {"literal": self.payloads()[0]},
                             "right": {"literal": self.payloads()[0]}}, "body": sequence("yes", action("visit"))}],
-                 "default": {"id": "ref", "body": sequence("no")},
+                 "default": {"id": "ref", "name": "否则", "body": sequence("no")},
                  "outputs": {"literal": {"literal": {"ref": {"source": "node", "node_id": "source", "step_id": source_step,
                             "output": "data", "pointer": ""}}, "ref": {"literal": self.payloads()[1]}}}}
         flow = {"version": 2, "root": sequence("root", action("source"), group)}
@@ -487,8 +592,17 @@ class SequenceStopErrorTests(CoreFixture):
         run_id, member, unknown, peer = self._unknown_child_with_live_peer()
         self.assertEqual(self.app.sequences.run_get(run_id)['status'], 'RUNNING')
         self.assertEqual(self.app.runs.stored(peer['run_id'])['status'], 'RUNNING')
+        store = self.app.runs.runs
+        second = 'second-unknown'
+        store.create_attempt(second, unknown['task_id'], member['run_id'], unknown['step_id'],
+                             unknown['content_hash'], unknown['started_at'], execution_path='/second')
+        store.mark_attempt_unknown(second, 'WORKER_LOST', 'execute')
         self.app.sequences.run_reconcile(run_id, unknown['attempt_id'], 'not_completed', {'checked': True},
             'reconcile-running-peer', execution_path=member['execution_path'])
+        blocked = next(node for node in self.app.sequences.run_get(run_id)['nodes'] if node['run_id'] == member['run_id'])
+        self.assertEqual(blocked['status'], 'BLOCKED')
+        self.app.sequences.run_reconcile(run_id, second, 'not_completed', {'checked': True},
+            'reconcile-second-step', execution_path=member['execution_path'])
         current = self.app.sequences.run_get(run_id)
         self.assertEqual(current['status'], 'RUNNING')
         self.assertIsNone(current['stop_intent'])

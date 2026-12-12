@@ -119,7 +119,7 @@ class PlaywrightContextTargetTests(unittest.IsolatedAsyncioTestCase):
     async def test_collection_returns_plugin_defined_screenshot_view(self):
         chosen = (await self.targets())[0]
         self.first.screenshot = AsyncMock(return_value=b'image')
-        with patch('taskweave_playwright.snapshot', AsyncMock(return_value={
+        with patch('taskweave_playwright.context.snapshot', AsyncMock(return_value={
             'title': 'Same title', 'url': self.first.url, 'captured_at': 'now',
             'elements': [], 'frames': [], 'truncated': False,
         })) as observe:
@@ -136,7 +136,7 @@ class PlaywrightContextTargetTests(unittest.IsolatedAsyncioTestCase):
     async def test_collection_defaults_to_full_page(self):
         chosen = (await self.targets())[0]
         self.first.screenshot = AsyncMock(return_value=b'image')
-        with patch('taskweave_playwright.snapshot', AsyncMock(return_value={
+        with patch('taskweave_playwright.context.snapshot', AsyncMock(return_value={
             'title': 'Same title', 'url': self.first.url, 'captured_at': 'now',
             'elements': [], 'frames': [], 'truncated': False,
         })) as observe:

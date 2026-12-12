@@ -11,7 +11,7 @@ import time
 import unittest
 from urllib.request import urlopen
 from taskweave.application.service import Application
-from taskweave.infrastructure.storage import uid
+from taskweave.infrastructure.sqlite_storage import uid
 
 
 class InputUi(unittest.TestCase):
@@ -19,12 +19,12 @@ class InputUi(unittest.TestCase):
         from playwright.sync_api import sync_playwright, expect
         with tempfile.TemporaryDirectory(prefix='taskweave-input-ui-') as home:
             with Application(home) as app:
-                app.repo.save_environment('dev', {'url':'dev'})
-                app.repo.save_environment('uat', {'url':'uat'}, descriptions={'url':'业务系统地址'})
-                app.repo.save_environment('stage', {'url':'stage','org':'stage-org'})
-                task=app.repo.create_task('输入验收',{'type':'object','properties':{'org':{'type':'string','description':'机构代码'},'settings':{'type':'object'}},'required':['org']})['task_id']
-                first=app.repo.save_step(task,{'name':'前一步','step_content':'async def run(ctx, inputs):\n    return ctx.result(data={"image_base64":"sample"})'})
-                second=app.repo.save_step(task,{'name':'当前步骤','input_schema':{'type':'object','properties':{'number':{'type':'integer','description':'本次核对数量'}},'required':['number']},'step_content':'async def run(ctx, inputs):\n    return ctx.result(data={"number": inputs["number"], "report": {"passed": True, "message": "核对通过", "tables": [{"title": "核对明细", "columns": [{"key": "number", "label": "录入值"}], "rows": [{"number": inputs["number"]}]}]}}, views=[{"title": "核对报告", "renderer": "core.report", "pointer": "/report"}, {"title": "输入摘要", "renderer": "core.json", "pointer": "/number"}])'})
+                app.repositories.environments.save_environment('dev', {'url':'dev'})
+                app.repositories.environments.save_environment('uat', {'url':'uat'}, descriptions={'url':'业务系统地址'})
+                app.repositories.environments.save_environment('stage', {'url':'stage','org':'stage-org'})
+                task=app.repositories.tasks.create_task('输入验收',{'type':'object','properties':{'org':{'type':'string','description':'机构代码'},'settings':{'type':'object'}},'required':['org']})['task_id']
+                first=app.repositories.steps.save_step(task,{'name':'前一步','step_content':'async def run(ctx, inputs):\n    return ctx.result(data={"image_base64":"sample"})'})
+                second=app.repositories.steps.save_step(task,{'name':'当前步骤','input_schema':{'type':'object','properties':{'number':{'type':'integer','description':'本次核对数量'}},'required':['number']},'step_content':'async def run(ctx, inputs):\n    return ctx.result(data={"number": inputs["number"], "report": {"passed": True, "message": "核对通过", "tables": [{"title": "核对明细", "columns": [{"key": "number", "label": "录入值"}], "rows": [{"number": inputs["number"]}]}]}}, views=[{"title": "核对报告", "renderer": "core.report", "pointer": "/report"}, {"title": "输入摘要", "renderer": "core.json", "pointer": "/number"}])'})
                 for step in [first,second]:
                     app.confirm_step_manual(step['step_id'],step['content_hash'])
                 run=app.trial_step(first['step_id'],{'org':'seed'},uid())
@@ -113,20 +113,20 @@ class InputUi(unittest.TestCase):
                         page.get_by_label('settings',exact=True).fill('{"ready": true}')
                         page.get_by_label('org · 必录',exact=True).fill('uat-org')
                         page.get_by_label('number · 必录',exact=True).fill('17')
-                        page.get_by_role('button',name='调试当前步骤',exact=True).click()
-                        expect(page.get_by_text('调试状态：成功',exact=True)).to_be_visible(timeout=15000)
-                        self.assertEqual(page.get_by_role('button',name='调试当前步骤',exact=True).evaluate('e=>getComputedStyle(e).backgroundColor'),'rgb(240, 253, 250)')
+                        page.get_by_role('button',name='调试此步骤',exact=True).click()
+                        expect(page.get_by_text('所选调试记录：成功',exact=True)).to_be_visible(timeout=15000)
+                        self.assertEqual(page.get_by_role('button',name='调试此步骤',exact=True).evaluate('e=>getComputedStyle(e).backgroundColor'),'rgb(240, 253, 250)')
                         expect(page.get_by_label('org · 必录',exact=True)).to_have_value('uat-org')
                         expect(page.get_by_label('number · 必录',exact=True)).to_have_value('17')
-                        actions=[page.get_by_role('button',name=title,exact=True).bounding_box() for title in ['调试当前步骤','从选定步骤调试','结束调试']]
+                        actions=[page.get_by_role('button',name=title,exact=True).bounding_box() for title in ['调试此步骤','从选定步骤调试','结束调试']]
                         self.assertLess(max(b['y'] for b in actions)-min(b['y'] for b in actions),2)
                         page.screenshot(path=str(evidence/'trial-actions.png'),full_page=True)
                         self.assertEqual(page.get_by_role('button',name='结束调试',exact=True).count(),1)
                         env=page.locator('.q-select').filter(has=page.get_by_text('运行 / 调试环境',exact=True))
                         expect(env).to_contain_text('uat')
-                        page.get_by_role('button',name='调试当前步骤',exact=True).click()
-                        expect(page.get_by_role('button',name='调试当前步骤',exact=True)).to_be_enabled(timeout=15000)
-                        expect(page.get_by_text('调试状态：成功',exact=True)).to_be_visible(timeout=15000)
+                        page.get_by_role('button',name='调试此步骤',exact=True).click()
+                        expect(page.get_by_role('button',name='调试此步骤',exact=True)).to_be_enabled(timeout=15000)
+                        expect(page.get_by_text('所选调试记录：成功',exact=True)).to_be_visible(timeout=15000)
                         end_debug=page.get_by_role('button',name='结束调试',exact=True)
                         end_debug.click()
                         confirm_end=page.get_by_role('button',name='确认结束',exact=True)
@@ -140,7 +140,7 @@ class InputUi(unittest.TestCase):
                             confirm_end.click()
                         expect(end_debug).to_be_disabled(timeout=10000)
                         page.get_by_role('tab',name='步骤详情',exact=True).click()
-                        page.get_by_role('button',name='确认验证并保存',exact=True).click()
+                        page.get_by_role('button',name='确认此版本',exact=True).click()
                         page.get_by_role('button',name='执行',exact=True).click()
                         page.get_by_role('button',name='新建执行',exact=True).click()
                         self.assertEqual(page.get_by_label('org · 必录',exact=True).count(),0)

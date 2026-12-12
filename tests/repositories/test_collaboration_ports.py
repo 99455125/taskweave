@@ -11,7 +11,7 @@ from taskweave.infrastructure.repositories import build_sqlite_repositories
 from taskweave.infrastructure.repositories.collaboration import PlanContextCopier, TaskLockGuard
 from taskweave.infrastructure.repositories.plans import PlanMetadataRepository
 from taskweave.infrastructure.repositories.results import ResultRepository
-from taskweave.infrastructure.storage import Store, connect, initialize, now, uid
+from taskweave.infrastructure.sqlite_storage import SQLiteStorage, connect, initialize, now, uid
 
 
 class PortOnlyPlanContextCopier:
@@ -40,11 +40,11 @@ class RepositoryCollaborationTests(unittest.TestCase):
 
     def test_plan_copy_uses_only_context_copier_contract_and_rolls_back_mid_copy(self):
         with tempfile.TemporaryDirectory() as directory:
-            store = Store(Path(directory))
+            store = SQLiteStorage(Path(directory))
             repositories = build_sqlite_repositories(store)
             source = repositories.plans.create("source")
             saved = repositories.plan_contexts.save_context_batch(
-                source["plan_id"], source["revision"], None, "demo.page", "group", "notes",
+                source["plan_id"], source["revision"], None, "fixture.page", "group", "notes",
                 [{"label": "one", "capture": {"items": [{"content": "kept"}], "views": [{"title": "preview"}]}, "request": {"scope": "page"}}],
             )
             port_only = PortOnlyPlanContextCopier(repositories.plan_contexts)
@@ -66,7 +66,7 @@ class RepositoryCollaborationTests(unittest.TestCase):
 
     def test_result_delete_uses_only_lock_guard_and_preserves_lock_and_delete_behavior(self):
         with tempfile.TemporaryDirectory() as directory:
-            store = Store(Path(directory))
+            store = SQLiteStorage(Path(directory))
             repositories = build_sqlite_repositories(store)
             task = repositories.tasks.create_task("task")
             step = repositories.steps.save_step(task["task_id"], {"step_content": "async def run(ctx, inputs):\n    return ctx.result(data=inputs)\n"})

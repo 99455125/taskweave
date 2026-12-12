@@ -7,7 +7,7 @@ import unittest
 from taskweave.application.service import Application
 from taskweave.core.ports import ContextRecordingBatch, ContextCollection, ContextItem
 from taskweave.core.validation import TaskError
-from taskweave.infrastructure.storage import uid
+from taskweave.infrastructure.sqlite_storage import uid
 from tests.test_context_targets_runtime import TargetPlugin
 from taskweave.plugins.registry import Registry
 
@@ -30,7 +30,7 @@ class RecordingPlugin(TargetPlugin):
         elif command.operation == 'stop': self.state = 'STOPPED'
         elif command.operation == 'ack': self.acked = command.through
         elif command.operation == 'discard': self.state, self.acked = 'DISCARDED', 1
-        collection = ContextCollection((ContextItem('text','application/json',json.dumps({'ticks':self.ticks}),'demo.record'),)) if command.operation == 'read' and not self.acked else ContextCollection(())
+        collection = ContextCollection((ContextItem('text','application/json',json.dumps({'ticks':self.ticks}),'fixture.record'),)) if command.operation == 'read' and not self.acked else ContextCollection(())
         return ContextRecordingBatch('record-worker', self.state, 1, collection, available_after=self.acked)
 
 
@@ -40,10 +40,10 @@ def build_registry(): return Registry([RecordingPlugin()])
 class RuntimeRecordingTests(unittest.TestCase):
     def test_independent_step_observation_reuses_resources_and_protects_pending_recording(self):
         with tempfile.TemporaryDirectory() as home, Application(home, registry_factory=f'{__name__}:build_registry') as app:
-            task=app.repo.create_task('Independent observation')['task_id']
-            step=app.repo.save_step(task, {'name':'Observe','capabilities':['demo.echo']})
-            environment=app.repo.save_environment('Observation',{})['environment_id']
-            params={'step_id':step['step_id'],'provider_id':'demo.page'}
+            task=app.repositories.tasks.create_task('Independent observation')['task_id']
+            step=app.repositories.steps.save_step(task, {'name':'Observe','capabilities':['fixture.echo']})
+            environment=app.repositories.environments.save_environment('Observation',{})['environment_id']
+            params={'step_id':step['step_id'],'provider_id':'fixture.page'}
             first=app.dispatch('context.read',{**params,'environment_id':environment})
             self.assertTrue(first['items'])
             targets=app.dispatch('context.targets',params)
@@ -75,17 +75,17 @@ class RuntimeRecordingTests(unittest.TestCase):
 
     def test_idle_recording_non_consuming_read_and_session_guards(self):
         with tempfile.TemporaryDirectory() as home, Application(home, registry_factory=f'{__name__}:build_registry') as app:
-            task = app.repo.create_task('Temporary recording')['task_id']
-            step = app.repo.save_step(task, {'name':'Record','step_content':'async def run(ctx, inputs):\n    return ctx.result(data={})\n','capabilities':['demo.echo']})
+            task = app.repositories.tasks.create_task('Temporary recording')['task_id']
+            step = app.repositories.steps.save_step(task, {'name':'Record','step_content':'async def run(ctx, inputs):\n    return ctx.result(data={})\n','capabilities':['fixture.echo']})
             run = app.trial_step(step['step_id'], {}, uid())
             self.assertEqual(app.coordinator.wait(run['run_id'])['status'], 'SUCCEEDED')
-            params = {'step_id':step['step_id'],'provider_id':'demo.page','run_id':run['run_id']}
+            params = {'step_id':step['step_id'],'provider_id':'fixture.page','run_id':run['run_id']}
             started = app.dispatch('context.record', {**params,'operation':'start'})
             options = {**params,'recording_id':started['recording_id'],'expected_session_id':started['session_id']}
             time.sleep(.25)
             read = app.dispatch('context.record', {**options,'operation':'read'})
             self.assertGreaterEqual(json.loads(read['capture']['items'][0]['content'])['ticks'], 5)
-            self.assertEqual(app.repo.list_step_contexts(step['step_id']), [])
+            self.assertEqual(app.repositories.step_contexts.list_step_contexts(step['step_id']), [])
             with self.assertRaises(TaskError) as stale:
                 app.dispatch('context.record', {**options,'operation':'read','expected_session_id':'stale'})
             self.assertEqual(stale.exception.code, 'CONTEXT_SESSION_CHANGED')
@@ -98,8 +98,8 @@ class RuntimeRecordingTests(unittest.TestCase):
             # Editing capabilities cannot strand evidence in the original
             # provider. Continuation commands use its captured authority;
             # starting a new recording still uses the current step.
-            current=app.repo.step(step['step_id'])
-            app.repo.save_step(task, {**current,'capabilities':[]}, step_id=step['step_id'], expected_hash=current['content_hash'])
+            current=app.repositories.steps.step(step['step_id'])
+            app.repositories.steps.save_step(task, {**current,'capabilities':[]}, step_id=step['step_id'], expected_hash=current['content_hash'])
             app.dispatch('context.record', {**options,'operation':'stop'})
             with self.assertRaises(TaskError) as unavailable:
                 app.dispatch('context.record', {**params,'operation':'start'})

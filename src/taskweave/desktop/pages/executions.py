@@ -12,9 +12,11 @@ STATUS = {
 
 
 class ExecutionsPage(Page):
-    def __init__(self, controller, state, button, render_runs):
+    def __init__(self, controller, state, button, render_runs, *, refresh_runs, render_batch=None):
         self.controller, self.state = controller, state
         self.button, self.render_runs = button, render_runs
+        self.refresh_runs = refresh_runs
+        self.render_batch = render_batch
 
     async def render(self):
         tasks = await self.controller.call("task.list")
@@ -43,19 +45,27 @@ class ExecutionsPage(Page):
                 ).props("use-chips").classes("w-full")
 
                 async def apply_filters():
-                    self.state.signature = None
-                    await self.render_runs()
+                    await self.refresh_runs()
 
                 async def search_changed(event):
-                    self.state.search_query = event.value or ""
+                    value = event.value or ""
+                    if value == self.state.search_query or search.is_deleted:
+                        return
+                    self.state.search_query = value
                     await apply_filters()
 
                 async def tasks_changed(event):
-                    self.state.task_ids = list(event.value or [])
+                    value = list(event.value or [])
+                    if value == self.state.task_ids or task_filter.is_deleted:
+                        return
+                    self.state.task_ids = value
                     await apply_filters()
 
                 async def statuses_changed(event):
-                    self.state.statuses = list(event.value or [])
+                    value = list(event.value or [])
+                    if value == self.state.statuses or status_filter.is_deleted:
+                        return
+                    self.state.statuses = value
                     await apply_filters()
 
                 async def clear_filters():
@@ -74,14 +84,17 @@ class ExecutionsPage(Page):
                 with ui.row().classes("w-full justify-between items-center"):
                     self.button("清除筛选", clear_filters, flat=True)
                     ui.label("执行对象与状态").classes("text-xs text-gray-500")
-                ui.label("执行实例").classes("tw-execution-list-title text-sm font-medium text-gray-500")
+                if self.render_batch:
+                    self.render_batch()
+                else:
+                    ui.label("执行实例").classes("tw-execution-list-title text-sm font-medium text-gray-500")
                 self.state.execution_list_area = ui.column().classes("tw-run-list w-full gap-3")
             with ui.column().classes("tw-content tw-executions-main w-full min-w-0"):
                 await self.render_runs()
 
 
 class RunPage(Page):
-    """Create executions and own the run-page render/timer boundary."""
+    """Create executions and mount the subscribed list and details."""
 
     def __init__(self, controller, state, button, paint, environment_select,
                  trial_variables, execution_details, page, page_generation, *, open_sequence=None):
@@ -180,7 +193,7 @@ class RunPage(Page):
                     if generation != input_generation or selected_task_id != flow.task_id or input_area.is_deleted:
                         view.area.delete()
 
-            async def select_start(event):
+            def select_start(event):
                 # Task selection already updates the start step. Its programmatic
                 # control update must not start a second asynchronous input render.
                 if event.value == flow.start_step_id:
@@ -199,30 +212,32 @@ class RunPage(Page):
             start.on_value_change(select_start)
             task_select.on_value_change(select_task)
             await render_inputs()
+            immediate = ui.checkbox("创建后立即执行", value=True)
+            ui_step_mode = ui.checkbox("单步模式")
+
             async def save():
-                await flow.submit(from_flow_start=controlled)
+                await flow.submit(from_flow_start=controlled, start_immediately=immediate.value,
+                                  single_step=ui_step_mode.value)
                 dialog.close()
                 await (on_created or self.paint)()
             with ui.row().classes("tw-confirm-actions"):
                 ui.button("取消", on_click=dialog.close).props("outline").classes("tw-confirm-cancel")
-                self.button("创建并执行", save, primary=True)
+                submit = self.button("创建并执行", save, primary=True)
+                immediate.on_value_change(
+                    lambda event: submit.set_text("创建并执行" if event.value else "仅创建")
+                )
         dialog.open()
 
     async def render(self):
         flow = self.creation
-        await flow.load()
+        self.execution_details.start_watching()
         with ui.row().classes("tw-executions-toolbar w-full justify-between items-center"):
             ui.label("执行列表").classes("text-xl font-medium")
             self.button("新建执行", self.open_create, primary=True)
         self.execution_rows = ui.column().classes("tw-execution-rows tw-run-detail-area w-full gap-3")
         self.execution_signature = None
         self.run_area = None
-        page_generation = self.page_generation()
-        async def refresh_current_runs():
-            if self.page_generation() == page_generation and self.page() in {'run', 'executions'}:
-                await self.execution_details.poll()
-        self.execution_details.own_timer(ui.timer(1, refresh_current_runs))
-        await self.execution_details.refresh()
+        await self.execution_details.start_reading()
         requested, task_id = flow.consume_pending()
         if requested:
             await self.open_create(task_id)

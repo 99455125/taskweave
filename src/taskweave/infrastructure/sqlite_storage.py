@@ -1,7 +1,7 @@
 """SQLite connections, current schema validation and shared transaction storage.
 
 This layer does not import or construct domain repositories. Composition belongs
-to callers of build_sqlite_repositories; legacy Store lives in storage.py.
+to callers of build_sqlite_repositories.
 """
 
 from contextlib import contextmanager, closing
@@ -16,7 +16,8 @@ import sys
 from uuid import uuid4
 
 from taskweave.core.validation import TaskError, valid_id
-from taskweave.infrastructure.unit_of_work import SQLiteUnitOfWork
+from taskweave.infrastructure.unit_of_work import SQLiteUnitOfWork, register_query_functions
+from taskweave.infrastructure.run_changes import RunChanges
 
 
 def uid():
@@ -31,7 +32,7 @@ def default_home():
     if os.getenv("TASKWEAVE_HOME"):
         return Path(os.environ["TASKWEAVE_HOME"]).expanduser()
     if sys.platform == "win32":
-        standard = Path(os.environ["LOCALAPPDATA"]) / "TaskWeave"
+        standard = Path(r"D:\taskweave\workspace")
     elif sys.platform == "darwin":
         standard = Path.home() / "Library/Application Support/TaskWeave"
     else:
@@ -39,7 +40,7 @@ def default_home():
         Path(os.getenv("XDG_DATA_HOME", str(Path.home() / ".local/share")))
         / "taskweave"
         )
-    location = standard.parent / "taskweave-location.json"
+    location = workspace_location_file()
     if location.exists():
         try:
             configured = Path(json.loads(location.read_text(encoding="utf-8"))["workspace_home"]).expanduser().resolve()
@@ -63,6 +64,7 @@ def workspace_location_file():
 def connect(path):
     db = sqlite3.connect(path, timeout=5)
     db.row_factory = sqlite3.Row
+    register_query_functions(db)
     db.execute("PRAGMA foreign_keys=ON")
     db.execute("PRAGMA busy_timeout=5000")
     try:
@@ -136,12 +138,26 @@ class SQLiteStorage:
         self.home.mkdir(parents=True, exist_ok=True)
         self.path = self.home / "taskweave.db"
         initialize(self.path, "control")
-        self.unit_of_work = SQLiteUnitOfWork(self.path)
+        self.unit_of_work = SQLiteUnitOfWork(self.path, run_changes=RunChanges())
+
+    @property
+    def run_changes(self):
+        return self.unit_of_work.run_changes
 
     @contextmanager
     def transaction(self):
         with self.unit_of_work.transaction() as db:
             yield db
+
+    @contextmanager
+    def read_snapshot(self):
+        active = self.unit_of_work.current_connection()
+        if active is not None:
+            yield active
+        else:
+            with connect(self.path) as db:
+                db.execute('BEGIN')
+                yield db
 
     def query(self, sql, args=(), one=False):
         active = self.unit_of_work.current_connection()

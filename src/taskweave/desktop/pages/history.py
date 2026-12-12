@@ -40,7 +40,7 @@ class HistoryPage(Page):
         all_runs = await self.controller.call("run.list", task_id=task_id)
         if not current():
             return
-        runs = [run for run in all_runs if run["mode"] == mode]
+        runs = [run for run in all_runs if run["mode"] == mode and not run.get("sequence_run_id")]
         if not runs:
             ui.label("暂无调试记录。" if mode == "TRIAL" else "暂无正式执行记录。").classes("tw-panel")
         fallback = await self.controller.call("step.list", task_id=task_id)
@@ -66,9 +66,8 @@ class HistoryPage(Page):
                             with ui.expansion(f"流程决策与轮次 · {len(controls)} 项", icon="account_tree").classes("w-full"):
                                 for item in controls:
                                     payload = json.loads(item['payload_json'])
-                                    choice = ({'then': '满足条件', 'else': '其他情况'}.get(payload.get('selected'), '')
-                                              if item['kind'] == 'if' else '')
-                                    detail = f" · {choice}" if choice else ''
+                                    selected = payload.get('selected', []) if item['kind'] == 'if' else []
+                                    detail = f" · {'、'.join(selected)}" if selected else ''
                                     ui.label(f"{round_label(item['execution_path'])} · {item['node_id']} · "
                                              f"{STATUS.get(item['status'], item['status'])}{detail}")
                         for attempt in value["attempts"]:

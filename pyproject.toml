@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "taskweave"
-version = "0.1.0"
+version = "0.0.1"
 description = "Local task and step automation with extensible plugins"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -25,6 +25,7 @@ include = ["taskweave*"]
 browser = ["taskweave-playwright"]
 ocr = ["taskweave-ocr"]
 database = ["taskweave-tidb"]
+redis = ["taskweave-redis"]
 utility = ["taskweave-utility"]
 files = ["taskweave-file"]
 pdf = ["taskweave-pdf"]
@@ -32,11 +33,12 @@ dataset = ["taskweave-dataset"]
 excel = ["taskweave-excel"]
 process = ["taskweave-process"]
 ssh = ["taskweave-ssh"]
-baota_dashboard = ["taskweave-baota-dashboard"]
+bt_panel = ["taskweave-bt-panel"]
 nacos = ["taskweave-nacos"]
+xxl_job = ["taskweave-xxl-job"]
 wordpress = ["taskweave-wordpress"]
 uniapp = ["taskweave-uniapp"]
-wechat_dev = ["taskweave-wechat-dev"]
+miniprogram = ["taskweave-miniprogram"]
 gui = ["nicegui>=3,<4", "pywebview>=6,<7"]
 mcp = [
     "mcp>=2.3,<3",
@@ -51,6 +53,7 @@ taskweave-playwright = { path = "plugins/playwright", editable = true }
 taskweave-ocr = { path = "plugins/ocr", editable = true }
 
 taskweave-tidb = { path = "plugins/tidb", editable = true }
+taskweave-redis = { path = "plugins/redis", editable = true }
 taskweave-utility = { path = "plugins/utility", editable = true }
 taskweave-file = { path = "plugins/file", editable = true }
 taskweave-pdf = { path = "plugins/pdf", editable = true }
@@ -58,8 +61,9 @@ taskweave-dataset = { path = "plugins/dataset", editable = true }
 taskweave-excel = { path = "plugins/excel", editable = true }
 taskweave-process = { path = "plugins/process", editable = true }
 taskweave-ssh = { path = "plugins/ssh", editable = true }
-taskweave-baota-dashboard = { path = "plugins/baota_dashboard", editable = true }
+taskweave-bt-panel = { path = "plugins/bt_panel", editable = true }
 taskweave-nacos = { path = "plugins/nacos", editable = true }
+taskweave-xxl-job = { path = "plugins/xxl_job", editable = true }
 taskweave-wordpress = { path = "plugins/wordpress", editable = true }
 taskweave-uniapp = { path = "plugins/uniapp", editable = true }
-taskweave-wechat-dev = { path = "plugins/wechat_dev", editable = true }
+taskweave-miniprogram = { path = "plugins/miniprogram", editable = true }

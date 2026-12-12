@@ -15,9 +15,9 @@ def sequence(nid, *children):
 
 
 def branch(nid='gate'):
-    return {'id': nid, 'kind': 'if',
-            'cases': [{'id': 'then', 'condition': {'op': 'eq', 'left': {'literal': True}, 'right': {'literal': True}},
-                       'body': sequence('yes', action('a'))}], 'default': {'id': 'else', 'body': sequence('no', action('b'))}}
+    return {'id': nid, 'kind': 'if', 'name': '条件分支',
+            'cases': [{'id': 'then', 'name': '分支 1', 'condition': {'op': 'eq', 'left': {'literal': True}, 'right': {'literal': True}},
+                       'body': sequence('yes', action('a'))}], 'default': {'id': 'else', 'name': '否则', 'body': sequence('no', action('b'))}}
 
 
 def visit(path, nid, kind='if', status='RUNNING', **payload):
@@ -83,7 +83,7 @@ class ExecutionPathsTests(unittest.TestCase):
         self.assertEqual(view.branches['no'].state, 'skipped')
 
     def test_loop_overview_and_round_selection_keep_different_decisions_and_attempts(self):
-        each = {'id': 'each', 'kind': 'foreach', 'items': {'literal': [1, 2]}, 'body': sequence('body', branch())}
+        each = {'id': 'each', 'kind': 'foreach', 'name': '列表遍历', 'items': {'literal': [1, 2]}, 'body': sequence('body', branch())}
         instances = [visit('/root/each', 'each', 'foreach', items=[1, 2]),
                      visit('/root/each/0/body/gate', 'gate', status='SUCCEEDED', selected=['then']),
                      visit('/root/each/0', 'each', 'iteration', status='SUCCEEDED'),
@@ -109,7 +109,7 @@ class ExecutionPathsTests(unittest.TestCase):
         self.assertEqual(second.returns['each'].state, 'pending')
 
     def test_zero_iteration_loop_body_is_not_entered(self):
-        each = {'id': 'each', 'kind': 'foreach', 'items': {'literal': []}, 'body': sequence('body', branch())}
+        each = {'id': 'each', 'kind': 'foreach', 'name': '列表遍历', 'items': {'literal': []}, 'body': sequence('body', branch())}
         view = self.project(sequence('root', each),
                             [visit('/root/each', 'each', 'foreach', status='SUCCEEDED', items=[])], status='SUCCEEDED')
         self.assertEqual(view.nodes['a'].state, 'not-entered')
@@ -117,8 +117,8 @@ class ExecutionPathsTests(unittest.TestCase):
         self.assertNotEqual(view.returns['each'].state, 'taken')
 
     def test_nested_round_selection_excludes_other_parent_rounds(self):
-        inner = {'id': 'inner', 'kind': 'foreach', 'items': {'literal': [1, 2]}, 'body': sequence('ib', branch())}
-        outer = {'id': 'outer', 'kind': 'foreach', 'items': {'literal': [1, 2]}, 'body': sequence('ob', inner)}
+        inner = {'id': 'inner', 'kind': 'foreach', 'name': '列表遍历', 'items': {'literal': [1, 2]}, 'body': sequence('ib', branch())}
+        outer = {'id': 'outer', 'kind': 'foreach', 'name': '列表遍历', 'items': {'literal': [1, 2]}, 'body': sequence('ob', inner)}
         instances = [visit('/root/outer', 'outer', 'foreach', items=[1, 2])]
         for outer_index in range(2):
             parent = f'/root/outer/{outer_index}/ob/inner'
@@ -135,7 +135,7 @@ class ExecutionPathsTests(unittest.TestCase):
         self.assertEqual(view.branches['no'].reached, 1)
 
     def test_first_round_failure_does_not_highlight_return(self):
-        each = {'id': 'each', 'kind': 'foreach', 'items': {'literal': [1, 2]}, 'body': sequence('body', action('a'))}
+        each = {'id': 'each', 'kind': 'foreach', 'name': '列表遍历', 'items': {'literal': [1, 2]}, 'body': sequence('body', action('a'))}
         view = self.project(sequence('root', each), [visit('/root/each', 'each', 'foreach', items=[1, 2])],
                             [attempt('a', 'FAILED', '/root/each/0/body/a')], status='FAILED')
         self.assertEqual(view.returns['each'].state, 'pending')

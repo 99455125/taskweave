@@ -50,10 +50,12 @@ class ServerLogs(logging.Handler):
             return [(seq, text) for seq, level, text in self.rows if seq > sequence and level >= minimum], self.sequence
 
 
-def log_window(url):
+def log_window(url, *, start_args, settings):
+    """Apply the main window's selected backend inside this spawned process."""
     import webview
+    webview.settings.update(settings)
     webview.create_window('TaskWeave · 服务实时日志', url, width=1050, height=650)
-    webview.start()
+    webview.start(**start_args)
 
 
 def render_logs(logs, open_path=None):

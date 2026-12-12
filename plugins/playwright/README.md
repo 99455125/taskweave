@@ -25,7 +25,7 @@
 - 新动作 page_input_value / page_assert_value 读取或等待实际控件值；page_assert_title 等待标题包含文字；page_assert_url 等待 Playwright URL glob；page_assert_text 改为等待实际页面文字。文本能力仍不代表输入值。
 - `page_input_value` 可读取唯一且可见的禁用输入框，适用于自动汇总和审核只读字段；它不启用控件。写入、点击仍拒绝禁用目标，隐藏目标与多匹配继续报错。
 - 操作前识别 LOCATOR_NOT_FOUND / LOCATOR_AMBIGUOUS / LOCATOR_HIDDEN / LOCATOR_DISABLED / LOCATOR_NOT_EDITABLE，填充不接受不可编辑控件。开始/完成/失败日志标明动作序号、定位器、阶段及耗时，不记录填入的值。
-- 失败时尽力采集只读 BrowserFailureSnapshot 与截图，采集失败不覆盖原错误。AI 修复前自动刷新仍保留会话中的页面；丢失会话时明确 unavailable，不打开新页面。
+- 失败时尽力采集只读 BrowserFailureSnapshot，采集失败不覆盖原错误。AI 修复前自动刷新仍保留会话中的页面；丢失会话时明确 unavailable，不打开新页面。
 - 插件提示词要求按最新真实快照定位、继续当前页面、区分输入值与文字、验证实际结果，禁止固定 True 伪造成功。运行时 page_inspect 观察现有页面，编写工具 page_inspect 观察明确 URL 的独立页面，两者分别说明。
 - package_version 升为 0.2.0，插件 API v1 保持；无数据库迁移。旧步骤 CSS 能力继续工作。新增动作须重新保存插件选择后授权，旧执行仍保留原插件版本快照，不隐式更改旧历史或续跑旧版本。
 
@@ -40,12 +40,6 @@
 所有动作接受 role、target_id、timeout_ms（1–20000）。未传 target_id 使用原角色主页面；`page_targets` 返回同角色的当前页面 `{target_id,title,url,primary}`，最多32页，超限有 truncated。目标 ID 只在其所属会话有效；关闭/重建后的旧 ID 报 BROWSER_TARGET_STALE，不选择别页或改变主页面。动作/编写工具/上下文会话不能跨会话复用 ID。动作超时设置不改变页面的全局默认超时。
 
 共用 selector 支持原 CSS 字符串及结构化 css/role/label/placeholder；新增 within（CSS字符串或嵌套定位器）、nth（零基、0–9999）、frame（iframe CSS 或由外至内的 CSS 数组，最多8层）。within 嵌套最多8层；nth 必须有页面顺序证据，优先字段组范围，不猜第一个。操作日志保留应用 nth 前的 base_match_count。
-
-```python
-selector = {"kind": "label", "value": "否", "within": "#otherTreatyInfo #openPolicy"}
-await ctx.call("playwright.page_check", {"selector": selector, "checked": True})
-await ctx.call("playwright.page_assert_checked", {"selector": selector, "checked": True})
-```
 
 快照仍有 title/url/elements/frames/truncated，新增每项 attributes、checked/mixed、field_group、ancestor_chain；默认整页快照仍不读取输入值。显式 selector 范围的局部 DOM 另外提供非敏感 value（最多2048字符，截断标记），以及经实际执行解析器验证的 candidate_selectors/preferred_selector。语义定位无匹配或多匹配时使用实际唯一的 CSS 备选；均不唯一时不提供可执行推荐。CSS 路径反映本次 DOM，不能保证跳转/重绘后仍稳定。密码、token、secret、凭证、OTP 等识别为敏感的输入值为 `[redacted]`，不采 cookie、任意 data-* 或原始 HTML；这是显式启发式脱敏，不是所有业务敏感字段自动识别的保证。字段组来源于 fieldset/legend 或 ARIA group/radiogroup，不凭元素序号推定字段名。
 
@@ -126,6 +120,6 @@ include_view=false 不获取图片；true 读取时使用现有 playwright.scree
 
 录制新地址在新建会话时复用资源初始主页面，不多开空白页；已保留会话中仅有 about:blank、无标题且无 DOM 内容的主页面也可复用。有内容的原页面保持不变，选择已有 target 则原位录制、不重导航。重复开始在开页之前检查忙状态，不产生额外页面。已有用户标签页不自动关闭。
 
-### 执行结果自动截图
+### 执行截图与结果展示
 
-正式执行与调试中，每个步骤结束或失败时，为本步骤实际操作/读取过的页面自动保存完整页面 PNG，并追加 `playwright.screenshot` 图片 view。view 通过 `output` 引用同次图片结果，业务 data、输出 Schema 和后续绑定保持不变。多角色/明确目标页面分别记录，未涉及的保留页面不截图。最多保存 8 页，每页截图上限 3 秒；失败诊断共享有界时间预算，超预算、页面关闭或截图失败明确记录警告及事件，保留业务结果。截图是步骤结束/失败时的现场，不是每次点击截图，也不能补拍历史记录。查看入口为“执行 → 结果”，组合在子执行详情“查看结果”；调试在对应调试记录查看。显式 page_screenshot 仍适用于中间状态截图。
+正式执行和调试的结果图片由步骤显式声明。需要截图时，在目标时机调用 `playwright.page_screenshot`，将返回值通过 `ctx.output("playwright.image", ...)` 放入 `ctx.result(...)` 的 `outputs`，并通过图片 view 的 `output` 引用该输出。正式执行可在“执行 → 结果”查看，组合在子执行详情“查看结果”，调试在对应调试记录查看。

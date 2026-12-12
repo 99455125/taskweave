@@ -3,7 +3,7 @@ import tempfile
 import time
 import unittest
 from taskweave.application.service import Application
-from taskweave.infrastructure.storage import uid
+from taskweave.infrastructure.sqlite_storage import uid
 
 SOURCE = "async def run(ctx, inputs):\n    return ctx.result(data=inputs)\n"
 
@@ -11,14 +11,14 @@ class RuntimeFixture(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.app = Application(self.temp.name)
-        self.task = self.app.repo.create_task("Interval")["task_id"]
+        self.task = self.app.repositories.tasks.create_task("Interval")["task_id"]
 
     def tearDown(self):
         self.app.close()
         self.temp.cleanup()
 
     def step(self, delay=0, name="Step", source=SOURCE):
-        saved = self.app.repo.save_step(
+        saved = self.app.repositories.steps.save_step(
             self.task,
             {
                 "name": name,
@@ -37,7 +37,7 @@ class RuntimeFixture(unittest.TestCase):
     def wait_interval(self, run_id):
         deadline = time.monotonic() + 15
         while time.monotonic() < deadline:
-            run = self.app.repo.run_details(run_id)
+            run = self.app.repositories.runs.run_details(run_id)
             if run["waiting_step_id"]:
                 return run
             time.sleep(0.02)

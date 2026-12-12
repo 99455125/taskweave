@@ -224,18 +224,18 @@ asyncio.run(PdfPlugin().actions()['pdf.create'].execute(ctx, {'path': 'native.pd
 
     def test_real_worker_creates_pdf_and_returns_metadata(self):
         from taskweave.application.service import Application
-        from taskweave.infrastructure.storage import uid
+        from taskweave.infrastructure.sqlite_storage import uid
         with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as root, Application(home) as app:
             app.configure_plugin('pdf', True)
-            task = app.repo.create_task('创建 PDF')['task_id']
-            app.repo.update_task(task, name='创建 PDF', input_schema={'type': 'object', 'properties': {
+            task = app.repositories.tasks.create_task('创建 PDF')['task_id']
+            app.repositories.tasks.update_task(task, name='创建 PDF', input_schema={'type': 'object', 'properties': {
                 'pdf_root': {'type': 'string', 'default': root}}})
-            step = app.repo.save_step(task, {'name': '创建', 'capabilities': ['pdf.create'],
+            step = app.repositories.steps.save_step(task, {'name': '创建', 'capabilities': ['pdf.create'],
                 'step_content': 'async def run(ctx, inputs):\n    document = await ctx.call("pdf.create", {"path": "worker.pdf", "text": "工作进程中文 PDF"})\n    return ctx.result(data=document)'})
             app.confirm_step_manual(step['step_id'], step['content_hash'])
             run = app.create_run(task)
             app.coordinator.start(run['run_id'], uid())
             finished = app.coordinator.wait(run['run_id'])
             self.assertEqual(finished['status'], 'SUCCEEDED', finished['attempts'])
-            self.assertEqual(app.repo.read_output(run['run_id'], step['step_id'])['path'], 'worker.pdf')
+            self.assertEqual(app.repositories.results.read_output(run['run_id'], step['step_id'])['path'], 'worker.pdf')
             self.assertIn('工作进程中文 PDF', self.reader(Path(root, 'worker.pdf')).pages[0].extract_text())

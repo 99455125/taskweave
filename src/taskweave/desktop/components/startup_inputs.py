@@ -5,6 +5,7 @@ import json
 from nicegui import ui
 from taskweave.desktop.forms import ValueForm
 from taskweave.presentation.startup_inputs import StartupInputDraft
+from taskweave.core.validation import automatic_inputs
 
 
 class StartupInputs:
@@ -47,6 +48,24 @@ class StartupInputs:
                 with expansion:
                     scope = draft.steps[step_id]
                     self.step_forms[step_id] = self._form(scope)
+        if self.task_form:
+            for _kind, control in self.task_form.controls.values():
+                control.on_value_change(self._update_step_defaults)
+
+    def _update_step_defaults(self, _event=None):
+        draft = self.input_draft
+        task_defaults = {name: spec['default'] for name, spec in self.task_schema.get('properties', {}).items() if 'default' in spec}
+        for sid, form in self.step_forms.items():
+            scope = draft.steps[sid]
+            values = automatic_inputs(scope.data['schema'], draft.environment_config, task_defaults,
+                task_overrides={name: draft.task.raw[name] for name in draft.task.edits if name in draft.task.raw})
+            scope.update_defaults(values)
+            scope.rendering = True
+            try:
+                for name, (_kind, control) in form.controls.items():
+                    control.value = scope.raw.get(name)
+            finally:
+                scope.rendering = False
 
     def _expansion(self, title, key):
         draft = self.input_draft

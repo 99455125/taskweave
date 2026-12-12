@@ -28,10 +28,9 @@ class WorkspaceMaintenanceTests(unittest.TestCase):
         self.data.parent.mkdir(parents=True)
         initialize(self.data, 'task-data')
         with closing(sqlite3.connect(self.data)) as db, db:
-            db.execute('ALTER TABLE plugin_table_schemas ADD COLUMN version INTEGER NOT NULL DEFAULT 1')
-            db.execute('CREATE TABLE p_demo_records(value TEXT)')
-            db.execute("INSERT INTO p_demo_records VALUES('preserve secret')")
-            db.execute("INSERT INTO plugin_table_schemas VALUES('p_demo_records',1)")
+            db.execute('CREATE TABLE p_fixture_records(value TEXT)')
+            db.execute("INSERT INTO p_fixture_records VALUES('preserve secret')")
+            db.execute("INSERT INTO plugin_table_schemas VALUES('p_fixture_records')")
         self.asset = self.data.parent / 'image.bin'
         self.asset.write_bytes(b'asset bytes')
         self.backups = Path(self.temp.name) / 'maintenance'
@@ -45,13 +44,13 @@ class WorkspaceMaintenanceTests(unittest.TestCase):
         with closing(sqlite3.connect(self.data)) as writer:
             writer.execute('PRAGMA journal_mode=WAL')
             writer.execute('PRAGMA wal_autocheckpoint=0')
-            writer.execute("INSERT INTO p_demo_records VALUES('committed in WAL')")
+            writer.execute("INSERT INTO p_fixture_records VALUES('committed in WAL')")
             writer.commit()
             before = self.read(self.control, 'SELECT graph_json FROM tasks')
             report = maintain_workspace(self.home, backup_dir=self.backups)
             self.assertEqual(report['status'], 'dry_run')
             self.assertEqual(self.read(self.control, 'SELECT graph_json FROM tasks'), before)
-            self.assertEqual(len(self.read(self.backups / 'original' / 'tasks/task/data.db', 'SELECT * FROM p_demo_records')), 2)
+            self.assertEqual(len(self.read(self.backups / 'original' / 'tasks/task/data.db', 'SELECT * FROM p_fixture_records')), 2)
         self.assertEqual(self.asset.read_bytes(), b'asset bytes')
         self.assertNotIn('preserve secret', (self.backups / 'report.json').read_text())
 
@@ -87,7 +86,7 @@ class WorkspaceMaintenanceTests(unittest.TestCase):
                 maintenance.maintain_workspace(self.home, backup_dir=self.backups, apply=True)
         self.assertEqual(self.read(self.control, 'SELECT * FROM tasks'), before_control)
         self.assertEqual(self.read(self.data, 'PRAGMA table_info(plugin_table_schemas)'), before_columns)
-        self.assertEqual(self.read(self.data, 'SELECT * FROM p_demo_records'), [('preserve secret',)])
+        self.assertEqual(self.read(self.data, 'SELECT * FROM p_fixture_records'), [('preserve secret',)])
         self.assertEqual(json.loads((self.backups / 'report.json').read_text())['status'], 'rolled_back')
 
     def test_rollback_failure_is_reported_and_other_databases_are_restored(self):

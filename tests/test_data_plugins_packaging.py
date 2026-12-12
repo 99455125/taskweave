@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class DataPluginPackagingTests(unittest.TestCase):
-    def test_platform_recipes_collect_plugins_and_excel_dependencies(self):
+    def test_platform_recipes_collect_data_plugin_dependencies(self):
         for platform in ('windows', 'macos'):
             packages, distributions = [], []
             def collect(package):
@@ -23,8 +23,8 @@ class DataPluginPackagingTests(unittest.TestCase):
                 runpy.run_path(str(ROOT / f'packaging/{platform}/taskweave.spec'), init_globals={
                     'SPECPATH': str(ROOT / f'packaging/{platform}'), 'Analysis': fake, 'PYZ': fake,
                     'EXE': fake, 'COLLECT': fake, 'BUNDLE': fake})
-                self.assertTrue({'taskweave_dataset', 'taskweave_excel', 'openpyxl', 'et_xmlfile', 'defusedxml'} <= set(packages), packages)
-                self.assertTrue({'taskweave-dataset', 'taskweave-excel', 'openpyxl', 'et-xmlfile', 'defusedxml'} <= set(distributions), distributions)
+                self.assertTrue({'taskweave_dataset', 'taskweave_excel', 'openpyxl', 'et_xmlfile', 'defusedxml', 'taskweave_redis', 'redis', 'taskweave_xxl_job'} <= set(packages), packages)
+                self.assertTrue({'taskweave-dataset', 'taskweave-excel', 'openpyxl', 'et-xmlfile', 'defusedxml', 'taskweave-redis', 'redis', 'taskweave-xxl-job'} <= set(distributions), distributions)
 
     def test_discovery_does_not_import_excel_runtime(self):
         import subprocess

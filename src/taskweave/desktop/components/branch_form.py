@@ -1,4 +1,4 @@
-"""First-match branch cards over the existing nested-if flow contract."""
+"""Edit named conditional paths, predicates and shared outputs."""
 
 from copy import deepcopy
 
@@ -8,7 +8,8 @@ from taskweave.core.validation import TaskError
 from taskweave.desktop.components.flow_branches import (
     branch_output_values, build_branches, new_branch, split_branches,
 )
-from taskweave.desktop.components.flow_controls import ConditionForm, OperandForm
+from taskweave.desktop.components.flow_controls import ConditionForm, NameDescriptionForm, OperandForm
+from taskweave.presentation.flow_editor import sequence_targets as branch_sequence_targets
 
 _FALLBACK = object()
 
@@ -20,7 +21,7 @@ class BranchForm:
         self.sequence_nodes = sequence_nodes
         self.cases, self.mappings = [], []
         cases, self.fallback = split_branches(node)
-        self.slot_ids = [case['id'] for case in cases]
+        self.details = NameDescriptionForm(node, '节点', self._changed)
         names, fallback_values = branch_output_values(node)
         with ui.row().classes('w-full items-center gap-3'):
             ui.label('执行方式').classes('text-sm text-gray-500')
@@ -34,7 +35,8 @@ class BranchForm:
         for case in cases:
             self._append(case)
         with ui.row().classes('tw-branch-fallback w-full items-center gap-3'):
-            ui.label('否则').classes('font-medium')
+            self.default_details = NameDescriptionForm(node['default'], '默认分支', self._changed)
+            self.default_details.name.on_value_change(lambda event: self._label_outputs(_FALLBACK, event.value))
             ui.label('所有条件均不满足').classes('text-sm text-gray-500')
             ui.space()
             ui.label(f"{len(self.fallback['children'])} 个节点").classes('text-xs text-gray-500')
@@ -56,7 +58,8 @@ class BranchForm:
         with self.case_area:
             with ui.column().classes('tw-branch-case w-full gap-2') as case['host']:
                 with ui.row().classes('w-full items-center gap-2'):
-                    case['title'] = ui.label('').classes('font-semibold')
+                    case['details'] = NameDescriptionForm(node, '分支', self._changed)
+                    case['details'].name.on_value_change(lambda _: self._label_case(case))
                     ui.label(f"{len(node['then']['children'])} 个节点").classes('text-xs text-gray-500')
                     ui.space()
                     case['up'] = ui.button(icon='arrow_upward', on_click=lambda: self.move_case(case, -1)).props('flat round dense')
@@ -71,8 +74,11 @@ class BranchForm:
         return case
 
     def add_case(self):
-        node = new_branch()
-        self.slot_ids.append(node['id'])
+        number = len(self.cases) + 1
+        names = {case['details'].name.value for case in self.cases}
+        while f'分支 {number}' in names:
+            number += 1
+        node = new_branch(number)
         for case in self.cases:
             case['expansion'].close()
         self._append(node)['expansion'].open()
@@ -94,33 +100,41 @@ class BranchForm:
         if case['node']['then']['children']:
             raise TaskError('FORM_INVALID', '请先移走此分支中的步骤或控制块')
         self.cases.remove(case)
-        self.slot_ids.pop()
         case['host'].delete()
         for mapping in self.mappings:
             mapping['values'].pop(case['key']).root.delete()
         self._order()
         self._changed()
 
+    def _label_outputs(self, key, name):
+        for mapping in self.mappings:
+            mapping['values'][key].label.set_text(name)
+
+    def _label_case(self, case):
+        name = case['details'].name.value
+        for key, text in [('up', '上移'), ('down', '下移'), ('remove', '移除')]:
+            case[key].props['aria-label'] = f'{text}{name}'
+        self._label_outputs(case['key'], name)
+
     def _order(self):
         for index, case in enumerate(self.cases):
             case['host'].move(target_index=index)
-            case['title'].set_text(f'分支 {index + 1}')
-            for key, text in [('up', '上移'), ('down', '下移'), ('remove', '移除')]:
-                case[key].props['aria-label'] = f'{text}分支 {index + 1}'
+            self._label_case(case)
             case['up'].set_enabled(index > 0)
             case['down'].set_enabled(index < len(self.cases) - 1)
             case['remove'].set_enabled(len(self.cases) > 1 and not case['node']['then']['children'])
             for mapping in self.mappings:
                 field = mapping['values'][case['key']]
-                field.label.set_text(f'分支 {index + 1}')
                 field.root.move(target_index=index)
         for mapping in self.mappings:
-            mapping['values'][_FALLBACK].root.move(target_index=len(self.cases))
+            field = mapping['values'][_FALLBACK]
+            field.label.set_text(self.default_details.name.value)
+            field.root.move(target_index=len(self.cases))
 
     def _output_field(self, mapping, key, value):
         with mapping['area']:
             mapping['values'][key] = OperandForm(value or {}, self.steps, self.controls,
-                                                '否则' if key is _FALLBACK else '',
+                                                self.default_details.name.value if key is _FALLBACK else '',
                                                 on_change=self._changed, required=True, sequence_nodes=self.sequence_nodes)
 
     def add_mapping(self, name='', values=None, fallback=None):
@@ -148,39 +162,11 @@ class BranchForm:
         names = [(row['name'].value or '').strip() for row in self.mappings]
         if any(not name for name in names) or len(set(names)) != len(names):
             raise TaskError('FORM_INVALID', '映射名称不能为空或重复')
-        cases = [{**deepcopy(case['node']), 'id': case['key'] if 'cases' in self.node or self.parallel.value else self.slot_ids[index], 'condition': case['condition'].value(),
+        cases = [{**deepcopy(case['node']), **case['details'].value(), 'condition': case['condition'].value(),
                   'values': {name: row['values'][case['key']].value()
-                             for name, row in zip(names, self.mappings)}} for index, case in enumerate(self.cases)]
+                             for name, row in zip(names, self.mappings)}} for case in self.cases]
         fallback = {name: row['values'][_FALLBACK].value() for name, row in zip(names, self.mappings)}
         original = deepcopy(self.node)
-        if 'cases' in original or self.parallel.value:
-            original['parallel'] = self.parallel.value
+        original.update(self.details.value(), parallel=self.parallel.value)
+        original['default'].update(self.default_details.value())
         return build_branches(original, cases, self.fallback, names, fallback_values=fallback)
-
-
-def branch_sequence_targets(flow, moving_node_id=None):
-    """Visible destination paths, excluding internal else-if wrapper sequences."""
-    result = [(flow['root']['id'], '主流程')]
-
-    def walk(node):
-        if node['id'] == moving_node_id:
-            return
-        kind = node['kind']
-        if kind == 'sequence':
-            for child in node['children']:
-                walk(child)
-        elif kind == 'if':
-            cases, fallback = split_branches(node)
-            short = node['id'].replace('control-', '')[:6]
-            for index, case in enumerate(cases, 1):
-                result.append((case['then']['id'], f'条件 {short} · 分支 {index}'))
-                walk(case['then'])
-            result.append((fallback['id'], f'条件 {short} · 否则'))
-            walk(fallback)
-        elif kind in {'loop', 'foreach'}:
-            title = '条件循环' if kind == 'loop' else '列表遍历'
-            short = node['id'].replace('control-', '')[:6]
-            result.append((node['body']['id'], f'{title} {short} · 循环体'))
-            walk(node['body'])
-    walk(flow['root'])
-    return result

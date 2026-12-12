@@ -1,0 +1,15 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "taskweave-redis"
+version = "0.1.0"
+requires-python = ">=3.10"
+dependencies = ["redis>=6.4,<7"]
+
+[project.entry-points."taskweave.plugins"]
+redis = "taskweave_redis:RedisPlugin"
+
+[tool.setuptools.packages.find]
+where = ["src"]

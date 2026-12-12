@@ -43,7 +43,7 @@ class InteractionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_retained_request_survives_waiter_cancel_and_rejects_duplicate(self):
         self.require()
-        from taskweave.presentation.requests import AuthoringRequests
+        from taskweave.application.authoring_sessions import AuthoringRequests
         pending = asyncio.Event()
         async def call(operation, **params):
             await pending.wait()
@@ -89,7 +89,7 @@ class DraftTests(unittest.TestCase):
     def test_raw_binding_and_schema_are_compiled_without_widgets(self):
         from taskweave.presentation import editor
         self.assertTrue(hasattr(editor, 'document_from_draft'))
-        raw = {'fields': {'name': 'demo', 'step_description': '', 'step_notes': '',
+        raw = {'fields': {'name': 'fixture', 'step_description': '', 'step_notes': '',
                           'code': 'async def run(ctx, inputs): pass', 'caps': [], 'delay': 0, 'timeout': 60},
                'schema': [], 'bindings': [['count', 'literal', '0', None, 'data', '']],
                'plugin_actions': {}, 'field_types': {}, 'schema_original': {'type': 'object', 'properties': {}}}

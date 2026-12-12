@@ -13,13 +13,14 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from taskweave.application.service import Application
 from taskweave.desktop.controller import DesktopController
 from taskweave.desktop.pages.history import HistoryPage
-from taskweave.infrastructure.storage import uid
+from taskweave.infrastructure.sqlite_storage import uid
 
 
 class HistoryPageTests(unittest.TestCase):
-    async def open_fixture(self, controller, identity=lambda: None):
+    async def open_fixture(self, controller, identity=lambda: None, *, flow_instances=()):
         run = {'run_id': 'r', 'task_id': 't', 'mode': 'TRIAL', 'status': 'SUCCEEDED',
-               'started_at': 'today', 'definition_json': None, 'attempts': [], 'results': []}
+               'started_at': 'today', 'definition_json': None, 'attempts': [], 'results': [],
+               'flow_instances': flow_instances}
         original = controller.call.side_effect
 
         async def call(operation, **params):
@@ -50,6 +51,23 @@ class HistoryPageTests(unittest.TestCase):
         # NiceGUI's event dispatcher otherwise schedules async callbacks.
         button.on('click', callback)
         return button
+
+    def test_history_displays_all_selected_conditional_branches(self):
+        client = Client(nice_page('/history-branches'))
+        async def scenario():
+            with client, patch.object(ui.button, 'on_click', self.capture_click):
+                controller = SimpleNamespace(call=AsyncMock())
+                await self.open_fixture(controller, flow_instances=[{
+                    'kind': 'if', 'node_id': 'branch', 'status': 'SUCCEEDED',
+                    'execution_path': '/root/branch',
+                    'payload_json': json.dumps({'selected': ['first', 'second']}),
+                }])
+                labels = [el.text for el in client.elements.values() if isinstance(el, ui.label)]
+                self.assertIn('主流程 · branch · 成功 · first、second', labels)
+        try:
+            asyncio.run(scenario())
+        finally:
+            client.delete()
 
     def test_history_logs_are_explicit_bounded_paginated_and_copy_full_text(self):
         async def scenario():
@@ -147,10 +165,10 @@ class HistoryPageTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as home, Application(
             home, registry_factory="tests.test_context_targets_runtime:build_registry"
         ) as app:
-            task_id = app.repo.create_task("本地历史夹具")['task_id']
-            step = app.repo.save_step(task_id, {
+            task_id = app.repositories.tasks.create_task("本地历史夹具")['task_id']
+            step = app.repositories.steps.save_step(task_id, {
                 "name": "本地回显", "step_content": "async def run(ctx, inputs):\n    return ctx.result(data=inputs)\n",
-                "capabilities": ["demo.echo"],
+                "capabilities": ["fixture.echo"],
             })
             trial = app.trial_step(step['step_id'], {}, uid())
             self.assertEqual(app.coordinator.wait(trial['run_id'])['status'], 'SUCCEEDED')
@@ -206,6 +224,8 @@ class HistoryPageTests(unittest.TestCase):
             controller = AsyncMock()
             controller.call.side_effect = [
                 [{"run_id": "exec-a", "mode": "EXECUTION", "started_at": "today", "status": "SUCCEEDED"},
+                 {"run_id": "child-a", "mode": "EXECUTION", "started_at": "child-time",
+                  "status": "SUCCEEDED", "sequence_run_id": "combo-a"},
                  {"run_id": "debug-a", "mode": "TRIAL", "started_at": "yesterday", "status": "FAILED"}],
                 [],
             ]
@@ -217,6 +237,7 @@ class HistoryPageTests(unittest.TestCase):
             labels = [str(call.args[0]) for call in fake_ui.label.call_args_list if call.args]
             self.assertTrue(any("exec-a" in label or "today" in label for label in labels))
             self.assertFalse(any("yesterday" in label for label in labels))
+            self.assertFalse(any("child-time" in label for label in labels))
             self.assertEqual(controller.call.await_args_list[0].args, ("run.list",))
             self.assertEqual(controller.call.await_args_list[1].args, ("step.list",))
 

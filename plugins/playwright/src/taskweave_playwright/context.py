@@ -5,7 +5,7 @@ import json
 from urllib.parse import urlparse
 from playwright.async_api import Error
 from taskweave.plugins.sdk import ContextCollection, ContextItem, ContextView, PluginError
-from ._compat import snapshot
+from .locators import snapshot
 from .session import page_for, _live_context_targets
 
 async def list_context_targets(provider_id, ctx, request):

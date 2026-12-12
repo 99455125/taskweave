@@ -5,7 +5,7 @@ import json
 import unittest
 from taskweave.core.validation import TaskError, content_tree
 from taskweave.plugins.registry import Registry
-from taskweave.plugins.demo import DemoPlugin
+from tests._plugin_fixture import FixturePlugin
 from taskweave_playwright import PlaywrightPlugin
 
 
@@ -31,11 +31,11 @@ class LocalCodegenTests(unittest.TestCase):
                                                bindings or {}, options or {})
 
     def test_optional_discovery_leaves_old_plugins_compatible(self):
-        self.assertEqual(Registry([DemoPlugin()]).catalog()['code_generators'], [])
+        self.assertEqual(Registry([FixturePlugin()]).catalog()['code_generators'], [])
         registry = Registry([PlaywrightPlugin()])
         self.assertEqual(registry.catalog()['code_generators'][0]['id'], 'playwright.recording')
-        plugin = DemoPlugin()
-        plugin.code_generators = lambda: [{'id': 'demo.bad'}]
+        plugin = FixturePlugin()
+        plugin.code_generators = lambda: [{'id': 'fixture.bad'}]
         with self.assertRaises(TaskError):
             Registry([plugin])
 
@@ -110,8 +110,8 @@ class CodegenApplicationTests(unittest.TestCase):
         self.directory=tempfile.TemporaryDirectory()
         self.app=Application(self.directory.name,registry_factory=f'{__name__}:build_registry')
         self.addCleanup(self.directory.cleanup);self.addCleanup(self.app.close)
-        self.task=self.app.repo.create_task('local generation')
-        self.step=self.app.repo.save_step(self.task['task_id'],{'name':'search',
+        self.task=self.app.repositories.tasks.create_task('local generation')
+        self.step=self.app.repositories.steps.save_step(self.task['task_id'],{'name':'search',
             'step_content':'async def run(ctx, inputs):\n    return ctx.result(data=inputs)\n',
             'input_schema':{'type':'object','properties':{'order_no':{'type':'string'}}},
             'capabilities':list(self.app.registry.actions)})
@@ -126,7 +126,7 @@ class CodegenApplicationTests(unittest.TestCase):
             'expected_source_digest':source['source_digest'],'bindings':{'action:1:value':{'input':'order_no'}}})
         self.assertTrue(result['applicable'],result['diagnostics'])
         self.assertTrue(result['candidate_digest'])
-        self.assertEqual(self.app.repo.step(self.step['step_id'])['step_content'],self.step['step_content'])
+        self.assertEqual(self.app.repositories.steps.step(self.step['step_id'])['step_content'],self.step['step_content'])
         self.assertTrue(self.app.contexts.get_capture(source['context_id'],source['capture_id'])['items'])
         self.assertFalse(self.app.dispatch('instance.list',{}))
 
@@ -143,7 +143,7 @@ class CodegenApplicationTests(unittest.TestCase):
             self.app.dispatch('step.codegen.generate',{**params,'expected_source_digest':'stale'})
         with self.assertRaises(TaskError):
             self.app.dispatch('step.codegen.generate',{**params,'document':{**self.step,'capabilities':[]}})
-        other=self.app.repo.save_step(self.task['task_id'],{'name':'other'})
+        other=self.app.repositories.steps.save_step(self.task['task_id'],{'name':'other'})
         with self.assertRaises(TaskError):
             self.app.dispatch('step.codegen.generate',{**params,'step_id':other['step_id']})
 

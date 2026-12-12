@@ -24,19 +24,24 @@ class SequenceDraft:
 
     def load(self, definition):
         import json
+        self._apply(deepcopy(definition.get("flow")), deepcopy(definition["nodes"]))
         self.sequence_id = definition["sequence_id"]
         self.revision = definition["revision"]
         self.name = definition["name"]
         self.description = definition["description"]
         self.input_schema_text = json.dumps(definition["input_schema"], ensure_ascii=False, indent=2)
-        self.nodes = deepcopy(definition["nodes"])
-        self.flow = deepcopy(definition.get("flow") or linear_flow(self.nodes))
-        self._apply(self.flow)
         self._saved = {"name": self.name, "description": self.description,
                        "nodes": deepcopy(self.nodes), "flow": deepcopy(self.flow), "input_schema": deepcopy(definition["input_schema"])}
 
     def reset(self):
         self.__init__()
+
+    def acknowledge_save(self, definition, submitted):
+        """Record the submitted version without replacing live editor bindings."""
+        self.sequence_id = definition['sequence_id']
+        self.revision = definition['revision']
+        self._saved = {key: deepcopy(submitted[key]) for key in
+                       ('name', 'description', 'nodes', 'flow', 'input_schema')}
 
     def _apply(self, flow, nodes=None):
         nodes = self.nodes if nodes is None else nodes
@@ -130,9 +135,12 @@ class SequenceDraft:
             "name": payload["name"], "description": payload["description"],
             "nodes": payload["nodes"], "flow": payload["flow"], "input_schema": payload["input_schema"]}
 
-    def launch_inputs(self):
+    def launch_inputs(self, text=None):
         import json
-        value = json.loads(self.launch_inputs_text)
+        try:
+            value = json.loads(self.launch_inputs_text if text is None else text)
+        except json.JSONDecodeError as exc:
+            raise TaskError("INPUT_INVALID", "组合启动输入的 JSON 格式无效") from exc
         if not isinstance(value, dict):
             raise TaskError("INPUT_INVALID", "组合启动输入必须是 JSON 对象")
         return value

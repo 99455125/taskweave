@@ -16,7 +16,6 @@ def package():
     return {
         "format": "taskweave-task-3", "origin": "ai_generated",
         "flow": {"version": 2, "root": {"id": "root", "kind": "sequence", "children": [{"id": "step-1", "kind": "action", "step_id": "step-1"}]}},
-        "flow_validation_state": "DRAFT",
         "task": {"name": "生成任务", "description": "", "input_schema": {"type": "object"}},
         "steps": [{"key": "step-1", "validation_state": "DRAFT", "document": {
             "name": "步骤", "step_description": "返回空结果", "step_notes": "",
@@ -50,7 +49,7 @@ class PlanningTests(unittest.TestCase):
                         candidate["plan_context_refs"] = refs
                     with self.assertRaisesRegex(TaskError, "上下文对应关系"):
                         app.planning.parse(generated["generation_id"], json.dumps(candidate))
-                    self.assertEqual(app.repo.list_tasks(), [])
+                    self.assertEqual(app.repositories.tasks.list_tasks(), [])
             candidate["plan_context_refs"] = {
                 "step-1": [added["context"]["context_id"]], "step-2": [],
             }
@@ -61,7 +60,7 @@ class PlanningTests(unittest.TestCase):
                 generated["generation_id"], "READY", candidate=package())
             with self.assertRaisesRegex(TaskError, "上下文对应关系"):
                 app.planning.import_generation(generated["generation_id"])
-            self.assertEqual(app.repo.list_tasks(), [])
+            self.assertEqual(app.repositories.tasks.list_tasks(), [])
 
     def test_prompt_schema_requires_explicit_step_context_mapping(self):
         from jsonschema import Draft202012Validator
@@ -103,8 +102,8 @@ class PlanningTests(unittest.TestCase):
             })
             candidate = package()
             candidate["task"]["input_schema"] = {
-                "type": "object", "properties": {"contract_no": {"type": "string"}},
-                "required": ["contract_no"],
+                "type": "object", "properties": {"item_id": {"type": "string"}},
+                "required": ["item_id"],
             }
             first = candidate["steps"][0]["document"]
             first["input_schema"] = {
@@ -146,7 +145,7 @@ class PlanningTests(unittest.TestCase):
             with tempfile.TemporaryDirectory() as other_home, Application(other_home) as other:
                 imported = other.import_task(json.loads(json.dumps(exported)))
                 self.assertEqual(other.export_task(imported["task_id"]), exported)
-                steps = other.repo.steps(imported["task_id"])
+                steps = other.repositories.steps.steps(imported["task_id"])
                 self.assertEqual(steps[1]["bindings"]["record_id"]["ref"]["step_id"],
                                  steps[0]["step_id"])
 
@@ -195,7 +194,7 @@ class PlanningTests(unittest.TestCase):
             self.assertEqual([app.planning.contexts.get_capture(x["context_id"],x["captures"][0]["capture_id"])["views"] for x in copied_contexts], [app.planning.contexts.get_capture(x["context_id"],x["captures"][0]["capture_id"])["views"] for x in source_contexts])
             self.assertTrue(set(x["context_id"] for x in copied_contexts).isdisjoint(x["context_id"] for x in source_contexts))
             self.assertTrue(all(app.planning.contexts.get_capture(x["context_id"],x["captures"][0]["capture_id"]).get("source_session_id") != "live-session" for x in copied_contexts))
-            self.assertEqual(app.repo.query("SELECT * FROM plan_generations WHERE plan_id=?", (copied["plan_id"],)), [])
+            self.assertEqual(app.storage.query("SELECT * FROM plan_generations WHERE plan_id=?", (copied["plan_id"],)), [])
             app.planning.contexts.update_context(copied["plan_id"], copied["revision"], copied_contexts[0]["context_id"], "新页面", "")
             self.assertEqual(app.planning.contexts.contexts(original["plan_id"])[0]["name"], "页面0")
 
@@ -228,24 +227,24 @@ class PlanningTests(unittest.TestCase):
             ready = app.dispatch("plan.generation.parse", {"generation_id": generated["generation_id"], "response_text": json.dumps(candidate)})
             self.assertEqual(ready["status"], "READY")
             imported = app.dispatch("plan.generation.import", {"generation_id": generated["generation_id"]})
-            step = app.repo.steps(imported["task_id"])[0]
-            copied = app.repo.list_step_contexts(step["step_id"])
+            step = app.repositories.steps.steps(imported["task_id"])[0]
+            copied = app.repositories.step_contexts.list_step_contexts(step["step_id"])
             self.assertEqual(len(copied), 1)
             self.assertNotEqual(copied[0]["context_id"], context["context_id"])
             self.assertEqual(copied[0]["name"], "旧页面")
-            imported_capture = app.repo.get_step_context_capture(copied[0]["context_id"],copied[0]["captures"][0]["capture_id"])
-            imported_second = app.repo.get_step_context_capture(copied[0]["context_id"],copied[0]["captures"][1]["capture_id"])
+            imported_capture = app.repositories.step_contexts.get_step_context_capture(copied[0]["context_id"],copied[0]["captures"][0]["capture_id"])
+            imported_second = app.repositories.step_contexts.get_step_context_capture(copied[0]["context_id"],copied[0]["captures"][1]["capture_id"])
             self.assertEqual(imported_capture["items"][0]["content"], "before")
             self.assertEqual(imported_second['items'][0]['content'],'second')
             self.assertEqual(imported_second['views'][0]['title'],'second preview')
             self.assertEqual(imported_capture["source_page"], "planning_import")
             repeated = app.dispatch("plan.generation.import", {"generation_id": generated["generation_id"]})
-            repeated_step = app.repo.steps(repeated["task_id"])[0]
+            repeated_step = app.repositories.steps.steps(repeated["task_id"])[0]
             self.assertNotEqual(step["step_id"], repeated_step["step_id"])
-            repeated_groups = app.repo.list_step_contexts(repeated_step["step_id"])
+            repeated_groups = app.repositories.step_contexts.list_step_contexts(repeated_step["step_id"])
             self.assertNotEqual(copied[0]["context_id"], repeated_groups[0]["context_id"])
             app.tasks.delete(imported["task_id"])
-            self.assertEqual(app.repo.steps(repeated["task_id"])[0]["step_id"], repeated_step["step_id"])
+            self.assertEqual(app.repositories.steps.steps(repeated["task_id"])[0]["step_id"], repeated_step["step_id"])
             self.assertEqual([row["task_id"] for row in app.planning.generation_imports(generated["generation_id"])], [imported["task_id"], repeated["task_id"]])
 
     def test_generation_rejects_foreign_context_reference(self):
@@ -266,10 +265,10 @@ class PlanningTests(unittest.TestCase):
             candidate = package()
             candidate["plan_context_refs"] = {"step-1": [captured["context"]["context_id"]]}
             app.dispatch("plan.generation.parse", {"generation_id": generated["generation_id"], "response_text": json.dumps(candidate)})
-            with patch.object(app.repo.repositories.step_contexts, "create_step_context_group", side_effect=TaskError("SAVE_FAILED")):
+            with patch.object(app.repositories.step_contexts, "create_step_context_group", side_effect=TaskError("SAVE_FAILED")):
                 with self.assertRaises(TaskError):
                     app.dispatch("plan.generation.import", {"generation_id": generated["generation_id"]})
-            self.assertEqual(app.repo.list_tasks(), [])
+            self.assertEqual(app.repositories.tasks.list_tasks(), [])
 
     def test_generation_receipt_failure_removes_imported_task(self):
         with tempfile.TemporaryDirectory() as home, Application(home) as app:
@@ -279,7 +278,7 @@ class PlanningTests(unittest.TestCase):
             with patch.object(app.planning.generations, "mark_imported", side_effect=TaskError("SAVE_FAILED")):
                 with self.assertRaises(TaskError):
                     app.dispatch("plan.generation.import", {"generation_id": generated["generation_id"]})
-            self.assertEqual(app.repo.list_tasks(), [])
+            self.assertEqual(app.repositories.tasks.list_tasks(), [])
 
     def test_repeat_import_failure_preserves_previous_task_and_receipt(self):
         with tempfile.TemporaryDirectory() as home, Application(home) as app:
@@ -294,7 +293,7 @@ class PlanningTests(unittest.TestCase):
             with patch.object(app.planning.generations, "mark_imported", side_effect=persist_then_fail):
                 with self.assertRaises(TaskError):
                     app.dispatch("plan.generation.import", {"generation_id": generated["generation_id"]})
-            self.assertEqual([task["task_id"] for task in app.repo.list_tasks()], [first["task_id"]])
+            self.assertEqual([task["task_id"] for task in app.repositories.tasks.list_tasks()], [first["task_id"]])
             self.assertEqual([row["task_id"] for row in app.planning.generation_imports(generated["generation_id"])], [first["task_id"]])
             self.assertEqual(app.planning.generation_get(generated["generation_id"])["imported_task_id"], first["task_id"])
 
@@ -310,7 +309,7 @@ class PlanningTests(unittest.TestCase):
             candidate["plan_context_refs"] = {"step-1": [captured["context"]["context_id"]]}
             app.dispatch("plan.generation.parse", {"generation_id": generated["generation_id"], "response_text": json.dumps(candidate)})
             first = app.dispatch("plan.generation.import", {"generation_id": generated["generation_id"]})
-            real_append = app.repo.repositories.step_contexts.append_step_context_capture
+            real_append = app.repositories.step_contexts.append_step_context_capture
             calls = 0
             def fail_second_capture(*args, **kwargs):
                 nonlocal calls
@@ -318,13 +317,13 @@ class PlanningTests(unittest.TestCase):
                 if calls == 2:
                     raise TaskError("SAVE_FAILED", "midway through frozen captures")
                 return real_append(*args, **kwargs)
-            with patch.object(app.repo.repositories.step_contexts, "append_step_context_capture", side_effect=fail_second_capture):
+            with patch.object(app.repositories.step_contexts, "append_step_context_capture", side_effect=fail_second_capture):
                 with self.assertRaises(TaskError):
                     app.dispatch("plan.generation.import", {"generation_id": generated["generation_id"]})
-            self.assertEqual([item["task_id"] for item in app.repo.list_tasks()], [first["task_id"]])
+            self.assertEqual([item["task_id"] for item in app.repositories.tasks.list_tasks()], [first["task_id"]])
             self.assertEqual(app.planning.generation_imports(generated["generation_id"])[0]["task_id"], first["task_id"])
-            self.assertEqual(app.repo.query("SELECT COUNT(*) AS count FROM step_contexts")[0]["count"], 1)
-            self.assertEqual(app.repo.query("SELECT COUNT(*) AS count FROM steps")[0]["count"], 1)
+            self.assertEqual(app.storage.query("SELECT COUNT(*) AS count FROM step_contexts")[0]["count"], 1)
+            self.assertEqual(app.storage.query("SELECT COUNT(*) AS count FROM steps")[0]["count"], 1)
 
     def test_ai_draft_allows_empty_code_but_rejects_invalid_nonempty_code(self):
         with tempfile.TemporaryDirectory() as home, Application(home) as app:
@@ -340,7 +339,7 @@ class PlanningTests(unittest.TestCase):
             draft = package()
             draft["steps"][0]["document"]["step_content"] = ""
             task = app.import_task(draft)
-            step = app.repo.steps(task["task_id"])[0]
+            step = app.repositories.steps.steps(task["task_id"])[0]
             with self.assertRaises(TaskError):
                 app.confirm_step_manual(step["step_id"], step["content_hash"])
             with self.assertRaises(TaskError):
@@ -349,7 +348,7 @@ class PlanningTests(unittest.TestCase):
                 app.trial_step(step["step_id"], {}, "empty-draft-trial")
 
     def test_plan_search_and_adjacent_selection(self):
-        from taskweave.desktop.planning import filter_plans, next_plan_id
+        from taskweave.desktop.pages.planning import filter_plans, next_plan_id
 
         plans = [
             {"plan_id": "a", "name": "登录", "plan_description": "打开门户"},
@@ -370,7 +369,7 @@ class PlanningTests(unittest.TestCase):
         self.assertIn("只有整个规划", PLAN_RULES)
 
     def test_preview_rows_distinguish_unwritten_and_written_steps(self):
-        from taskweave.desktop.planning import candidate_step_rows
+        from taskweave.desktop.components.planning_generations import candidate_step_rows
 
         candidate = package()
         candidate["steps"].append(json.loads(json.dumps(candidate["steps"][0])))
@@ -382,11 +381,11 @@ class PlanningTests(unittest.TestCase):
         self.assertEqual(rows[1]["context_names"], ["记录页"])
 
     def test_plan_list_has_search_and_delete_without_result_count(self):
-        from taskweave.desktop.planning import PlanningPage
+        from taskweave.desktop.pages.planning import PlanningPage
 
         async def scenario():
             controller = AsyncMock()
-            controller.call.side_effect = [[{"plan_id": "p1", "name": "记录", "revision": 1} ], [], {"plan_id": "p1"}]
+            controller.call.side_effect = [[{"plan_id": "p1", "name": "记录", "revision": 1}], [], {"plan_id": "p1", "name": "记录", "revision": 1}]
             button = MagicMock()
             page = PlanningPage(controller, PlanningPageState(plan_id="p1"), button, AsyncMock(), AsyncMock(), AsyncMock())
             page.editor = AsyncMock()
@@ -394,15 +393,16 @@ class PlanningTests(unittest.TestCase):
                 fake_ui.input.return_value.props.return_value.classes.return_value.value = ""
                 fake_ui.select.return_value.value = ""
                 fake_ui.select.return_value.classes.return_value.value = ""
+                fake_ui.column.return_value.classes.return_value.is_deleted = False
+                fake_ui.column.return_value.classes.return_value.default_slot.children.index.return_value = 1
                 await page.render()
-            labels = [call.args[0] for call in fake_ui.label.call_args_list]
+            labels = [call.args[0] for call in fake_ui.label.call_args_list if call.args]
             self.assertIn("规划", labels)
             self.assertIn("搜索规划", [call.args[0] for call in fake_ui.input.call_args_list])
             titles = [call.args[0] for call in button.call_args_list]
-            self.assertIn("新建规划", titles)
-            self.assertIn("记录", titles)
-            props = [entry.args[0] for entry in button.return_value.props.call_args_list]
-            self.assertTrue(any("icon=delete" in value for value in props))
+            self.assertIn("新建", titles)
+            self.assertIn("记录", labels)
+            self.assertIn("删除规划", titles)
 
         from taskweave.desktop.state import PlanningPageState
         from unittest.mock import AsyncMock, MagicMock, patch
@@ -453,16 +453,16 @@ class PlanningTests(unittest.TestCase):
             self.assertNotEqual(first["task_id"], second["task_id"])
             self.assertEqual([item["task_id"] for item in app.planning.generation_imports(generation["generation_id"])], [first["task_id"], second["task_id"]])
             self.assertEqual(app.planning.generations.generation(generation["generation_id"])["imported_task_id"], first["task_id"])
-            self.assertEqual(app.repo.steps(first["task_id"])[0]["validation_state"], "DRAFT")
+            self.assertEqual(app.repositories.steps.steps(first["task_id"])[0]["validation_state"], "DRAFT")
 
     def test_invalid_web_reply_never_creates_task(self):
         with tempfile.TemporaryDirectory() as home, Application(home) as app:
             plan = app.dispatch("plan.create", {"name": "P"})
             generation = app.dispatch("plan.generate", {"plan_id": plan["plan_id"], "expected_revision": 1, "channel": "web_chat"})
-            before = len(app.repo.list_tasks())
+            before = len(app.repositories.tasks.list_tasks())
             with self.assertRaises(TaskError):
                 app.dispatch("plan.generation.parse", {"generation_id": generation["generation_id"], "response_text": "{bad"})
-            self.assertEqual(len(app.repo.list_tasks()), before)
+            self.assertEqual(len(app.repositories.tasks.list_tasks()), before)
 
     def test_web_plan_recovers_unescaped_python_quotes_inside_step_content(self):
         with tempfile.TemporaryDirectory() as home, Application(home) as app:

@@ -9,6 +9,7 @@ from pathlib import Path
 import secrets
 import socket
 import sys
+from contextlib import suppress
 from copy import deepcopy
 import time
 from uuid import UUID
@@ -92,6 +93,25 @@ def finish_workspace_migration(home):
     return True
 
 
+def configure_windows_webview(native):
+    """Forward the selected runtime through NiceGUI's spawned window config."""
+    native.start_args["gui"] = "edgechromium"
+    candidates = [
+        Path(sys.executable).parent / "webview2",
+        Path(getattr(sys, "_MEIPASS", Path(sys.executable).parent)) / "webview2",
+    ]
+    fixed = next((path for path in candidates
+                  if (path / "msedgewebview2.exe").is_file()), None)
+    if fixed is not None:
+        native.settings["WEBVIEW2_RUNTIME_PATH"] = str(fixed)
+        logging.getLogger(__name__).info('WINDOWS_WEBVIEW2_RUNTIME source=bundled path=%s', fixed)
+        return
+    from importlib import import_module
+    from taskweave.core.validation import TaskError
+    if import_module('webview.platforms.winforms').renderer != 'edgechromium':
+        raise TaskError('WEBVIEW2_RUNTIME_MISSING', '未找到可用的 WebView2，请完整解压包含 webview2 目录的程序包。')
+
+
 def launch(home=None, port=None, browser=False):
     multiprocessing.freeze_support()
     from taskweave.desktop.bundle import bundled_browser_path
@@ -110,6 +130,8 @@ def launch(home=None, port=None, browser=False):
             "GUI_DEPENDENCY_MISSING",
             "使用 uv run --extra gui taskweave workbench 安装并运行界面",
         ) from exc
+    if not browser and sys.platform == 'win32':
+        configure_windows_webview(app.native)
     from taskweave.application.service import Application
     from taskweave.desktop.controller import DesktopController
     from taskweave.desktop.security import LocalAccess
@@ -135,16 +157,33 @@ def launch(home=None, port=None, browser=False):
     root_logger.setLevel(logging.INFO)
     root_logger.addHandler(logs)
     viewer = None
+    viewer_monitor = None
+    viewer_lock = asyncio.Lock()
+    closing = False
+
+    async def monitor_log_window(process):
+        while process.is_alive():
+            await asyncio.sleep(0.2)
+        process.join()
+        if process.exitcode:
+            logging.getLogger(__name__).error('LOG_WINDOW_EXIT exitcode=%s', process.exitcode)
 
     async def open_logs():
-        nonlocal viewer
+        nonlocal viewer, viewer_monitor
         if browser:
             ui.navigate.to('/logs', new_tab=True)
-        elif viewer is None or not viewer.is_alive():
+            return
+        async with viewer_lock:
+            if closing or (viewer is not None and viewer.is_alive()):
+                return
+            if viewer_monitor is not None:
+                await viewer_monitor
             viewer = multiprocessing.get_context('spawn').Process(
                 target=log_window, args=(f'http://127.0.0.1:{port}/logs?access={token}',),
+                kwargs={'start_args': dict(app.native.start_args), 'settings': dict(app.native.settings)},
             )
             viewer.start()
+            viewer_monitor = asyncio.create_task(monitor_log_window(viewer))
 
     async def startup():
         if 'application' not in holder:
@@ -193,9 +232,18 @@ def launch(home=None, port=None, browser=False):
         return model
 
     async def shutdown():
-        if viewer and viewer.is_alive():
-            viewer.terminate()
-            await asyncio.to_thread(viewer.join, 5)
+        nonlocal closing
+        async with viewer_lock:
+            closing = True
+            if viewer and viewer.is_alive():
+                if viewer_monitor is not None:
+                    viewer_monitor.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await viewer_monitor
+                viewer.terminate()
+                await asyncio.to_thread(viewer.join, 5)
+            elif viewer_monitor is not None:
+                await viewer_monitor
         if holder.get('agent_host'):
             await asyncio.to_thread(holder.pop('agent_host').__exit__, None, None, None)
         if holder.get("application"):
@@ -282,17 +330,6 @@ def launch(home=None, port=None, browser=False):
 
     if not browser:
         app.native.window_args.update(url=url, min_size=(860, 600))
-        if sys.platform == "win32":
-            app.native.start_args["gui"] = "edgechromium"
-            candidates = [
-                Path(sys.executable).parent / "webview2",
-                Path(getattr(sys, "_MEIPASS", Path(sys.executable).parent))
-                / "webview2",
-            ]
-            fixed = next((path for path in candidates if path.is_dir()), None)
-            if fixed:
-                os.environ["WEBVIEW2_RUNTIME_PATH"] = str(fixed)
-                webview.settings["WEBVIEW2_RUNTIME_PATH"] = str(fixed)
     from taskweave.desktop.dialogs import install_outside_click_guard
 
     install_outside_click_guard()

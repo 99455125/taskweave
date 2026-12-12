@@ -34,11 +34,11 @@ def branch_ref(node_id, *, path=None):
 
 
 def chain():
-    return {"id": "choose", "kind": "if", "parallel": False,
-            "cases": [{"id": identity, "condition": predicate(limit), "body": seq(body, action(step))}
+    return {"id": "choose", "kind": "if", "name": "条件分支", "parallel": False,
+            "cases": [{"id": identity, "name": identity, "condition": predicate(limit), "body": seq(body, action(step))}
                       for identity, limit, body, step in [("choose", 100, "then-1", "large"),
                           ("case-2", 10, "then-2", "normal"), ("case-3", 1, "then-3", "small")]],
-            "default": {"id": "default", "body": seq("fallback", action("invalid"))},
+            "default": {"id": "default", "name": "否则", "body": seq("fallback", action("invalid"))},
             "outputs": {"chosen": {key: {"literal": value} for key, value in
                         [("choose", "large"), ("case-2", "normal"), ("case-3", "small"), ("default", "invalid")]}}}
 
@@ -225,13 +225,13 @@ class FlowBranchesTests(unittest.TestCase):
         self.assertEqual(build_branches(original, cases, fallback, []), original)
 
     def test_depth_limit_and_loop_scope_are_still_enforced_by_existing_validator(self):
-        original = {"id": "choose", "kind": "if", "cases": [{"id": "match", "condition": predicate(0), "body": seq("first")}], "default": {"id": "default", "body": seq("fallback")}}
+        original = {"id": "choose", "kind": "if", "name": "条件分支", "cases": [{"id": "match", "name": "分支 1", "condition": predicate(0), "body": seq("first")}], "default": {"id": "default", "name": "否则", "body": seq("fallback")}}
         cases, fallback = split_branches(original)
         cases.extend(new_branch() for _ in range(6))
         cases[1]["condition"] = {"op": "eq", "left": {"ref": {
             "source": "loop", "node_id": "each", "field": "item"}}, "right": {"literal": "yes"}}
         built = build_branches(original, cases, fallback, [])
-        flow = {"version": 2, "root": seq("root", {"id": "each", "kind": "foreach",
+        flow = {"version": 2, "root": seq("root", {"id": "each", "kind": "foreach", "name": "列表遍历",
                 "items": {"literal": ["yes"]}, "body": seq("body", built)})}
         validate_flow(flow, [])
         invalid_scope = {"version": 2, "root": seq("root", built)}
@@ -241,7 +241,7 @@ class FlowBranchesTests(unittest.TestCase):
         # Sibling cases do not increase nesting depth; nested control blocks do.
         nested = built
         for index in range(8):
-            nested = {"id": f"loop-{index}", "kind": "foreach", "items": {"literal": []},
+            nested = {"id": f"loop-{index}", "kind": "foreach", "name": "列表遍历", "items": {"literal": []},
                       "body": seq(f"body-{index}", nested)}
         flow["root"]["children"][0]["body"]["children"][0] = nested
         with self.assertRaises(TaskError) as too_deep:
@@ -255,7 +255,7 @@ class FlowBranchesTests(unittest.TestCase):
             case["condition"] = {"op": "eq", "left": {"ref": {
                 "source": "loop", "node_id": "each", "field": "item"}}, "right": {"literal": index}}
         built = build_branches(original, cases, fallback, ["chosen"])
-        flow = {"version": 2, "root": seq("root", {"id": "each", "kind": "foreach",
+        flow = {"version": 2, "root": seq("root", {"id": "each", "kind": "foreach", "name": "列表遍历",
                 "items": {"literal": [0, 1, 2, 3]}, "body": seq("body", built)})}
         validate_flow(flow, step_definitions(flow))
         actions, _, _ = drive(flow)

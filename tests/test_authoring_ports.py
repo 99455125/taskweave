@@ -9,7 +9,7 @@ from taskweave.core.ports import ModelReply
 
 class AuthoringSessionTests(CoreFixture):
     def test_generation_uses_injected_session_and_releases_on_model_failure(self):
-        step = self.step(self.task(), capabilities=['demo.echo'])
+        step = self.step(self.task(), capabilities=['fixture.echo'])
         opened, closed = [], []
         class Session:
             context = SimpleNamespace()
@@ -63,14 +63,14 @@ class AuthoringSessionTests(CoreFixture):
     def test_read_tool_receives_injected_context_and_closes_successful_session(self):
         from unittest.mock import AsyncMock
         from taskweave.core.ports import ToolCall
-        step = self.step(self.task(), capabilities=['demo.echo'])
+        step = self.step(self.task(), capabilities=['fixture.echo'])
         context = SimpleNamespace(marker='injected context')
         session = SimpleNamespace(context=context, close=AsyncMock())
         self.app.authoring.resource_sessions = lambda **request: session
-        tool = self.app.registry.tools['demo.echo']
+        tool = self.app.registry.tools['fixture.echo']
         tool.execute = AsyncMock(return_value={'sample': 1})
         self.app.authoring.model = ScriptedModel([
-            ModelReply(tool_calls=(ToolCall('one', 'demo.echo', {'sample': 1}),)),
+            ModelReply(tool_calls=(ToolCall('one', 'fixture.echo', {'sample': 1}),)),
             ModelReply('async def run(ctx, inputs):\n    return ctx.result(data=inputs)\n'),
         ])
         asyncio.run(self.app.authoring.generate(step['step_id'], step['content_hash']))

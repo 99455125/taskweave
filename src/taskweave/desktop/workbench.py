@@ -340,6 +340,7 @@ class Workbench:
             lambda: (self.task_id, self.step_id, self.step_state.generation, self.page_generation),
             debug_state=self.debug_state, trials=self.trials,
             draft_values=lambda: self.step_state.draft,
+            flush_draft=lambda: self.step_editor.flush_text_draft(),
             reset_conversation=controller.reset_debug_conversation,
             confirmation_step=self.step_for_confirmation,
             author_step=controller.author_step if hasattr(type(controller), 'author_step') else None,
@@ -385,7 +386,8 @@ class Workbench:
             page_identity=lambda: (self.page, self.page_generation),
         )
         self.sequences_page = SequencesPage(controller, self.button, self.paint,
-                                             identity=lambda: (self.page, self.page_generation))
+                                             identity=lambda: (self.page, self.page_generation),
+                                             open_task=self.tasks_page.open_task)
         self.environment_page = EnvironmentPage(
             controller, self.button, self.paint,
             self._on_environment_default_selected, self._on_environment_deleted,
@@ -437,7 +439,9 @@ class Workbench:
             lambda: self.page_generation,
             open_sequence=self.open_sequence_execution,
         )
-        self.executions_page = ExecutionsPage(controller, self.execution_state, self.button, self.run_page.render)
+        self.executions_page = ExecutionsPage(controller, self.execution_state, self.button, self.run_page.render,
+                                             refresh_runs=lambda: self.execution_details.refresh(changes=frozenset()),
+                                             render_batch=self.execution_details.batch.mount)
         self.planning_page = PlanningPage(
             controller, PlanningPageState(), self.button, self.paint,
             self.navigate, self.render_result_view,
@@ -473,30 +477,88 @@ class Workbench:
             pending_inputs=self.pending_inputs, step_result_dialog=self.step_result_dialog,
             navigate_step_debug=self.navigate_step_debug,
             debug_round_fresh=lambda: self.debug_round_fresh,
-            logs_allowed=lambda: (getattr(self, '_document_visible', True) and not self.busy
+            logs_allowed=lambda: (getattr(self, '_document_visible', True)
                 and self.tasks_page.workspace_tab == 'steps'
                 and self.step_debug_panel.logs_area is not None
                 and not self.step_debug_panel.logs_area.is_deleted
                 and getattr(self, '_debug_visible', False)),
         )
+        self._stop_run_views = []
+        if hasattr(controller, 'watch_run_changes'):
+            from taskweave.desktop.components.run_attention import RunAttention
+            self.run_attention = RunAttention(self.nav_buttons['executions'], controller,
+                                              self._open_attention, self._viewing_run)
+            self._stop_run_views = [controller.watch_run_changes(self._update_run_views),
+                                    controller.watch_run_changes(self.run_attention.update)]
+
+    async def _update_run_views(self, changes):
+        if self.page == 'home' and getattr(self, 'home_page', None):
+            await self.home_page.on_changes(changes)
+        elif self.page == 'sequences':
+            await self.sequences_page.on_changes(changes)
+        elif self.page == 'editor' and self.tasks_page.workspace_tab == 'steps':
+            if getattr(self, '_debug_visible', False):
+                await self.step_debug_panel.on_changes(changes)
+            elif (('run', self.trials.get(self.step_id)) in changes
+                  or any(kind == 'resync' for kind, _ in changes)):
+                await self._step_editor().refresh_trial_evidence()
+
+    def _viewing_run(self, row):
+        return ((self.page in {'executions', 'run'} and self.run_id == row['id'])
+                or (self.page == 'editor' and getattr(self, '_debug_visible', False)
+                    and self.trials.get(self.step_id) == row['id'])
+                or (self.page == 'sequences' and self.sequences_page.active_section == 'debug'
+                    and self.sequences_page.draft.selected_run_id == row['id']))
+
+    async def _open_attention(self, row):
+        if row['mode'] == 'TRIAL' and row['kind'] == 'run' and row['step_id']:
+            await self.navigate_step_debug(row['owner'], row['step_id'], row['id'], preserve_repair=True)
+        elif row['mode'] == 'TRIAL' and row['kind'] == 'sequence':
+            if not await self.navigate('sequences'):
+                return
+            page = self.sequences_page
+            definition = next((item for item in page.definitions if item['sequence_id'] == row['owner']), None)
+            if definition:
+                await page.open_definition(definition)
+            page.draft.selected_run_id = row['id']
+            page.active_section = 'debug'
+            page.tabs.set_value('debug')
+            await page.refresh_progress()
+        else:
+            self.execution_task_ids, self.execution_statuses = [], []
+            self.execution_state.search_query = ''
+            self.run_id = row['id']
+            self.execution_state.selected_step_id = row['step_id']
+            self.execution_state.selected_step_run_id = row['id']
+            await self.navigate('executions')
 
     def _client_deleted(self):
         # A short reconnect retains the client. Only expiration invalidates late UI replies.
         self.page_generation += 1
+        for stop in getattr(self, '_stop_run_views', ()):
+            stop()
 
     def _select_step_from_list(self, step_id):
         self.step_id = step_id
         self.edit_controls = None
 
+    @staticmethod
+    def _set_button_busy(control, busy):
+        # Native disable blurs focused buttons; busy is an interaction guard,
+        # while enabled remains owned by each form's validation/business rules.
+        if busy:
+            control.props('aria-busy=true aria-disabled=true').classes(add='cursor-wait')
+        else:
+            control.props(remove='aria-busy aria-disabled').classes(remove='cursor-wait')
+
     def button(self, title, callback, primary=False, flat=False, *, icon=None, on_failure=None, on_settled=None):
         async def action():
-            if self.busy:
+            if self.busy or control.is_deleted or not control.enabled:
                 return
             self.busy = True
             self._buttons = [button for button in getattr(self, '_buttons', []) if not button.is_deleted]
             for button in self._buttons:
-                button._tw_before_busy = button.enabled
-                button.disable()
+                self._set_button_busy(button, True)
             try:
                 await callback()
             except TaskError as exc:
@@ -522,10 +584,7 @@ class Workbench:
                 for button in getattr(self, '_buttons', []):
                     if button.is_deleted:
                         continue
-                    if hasattr(button, '_tw_before_busy'):
-                        button.set_enabled(button._tw_before_busy)
-                    if hasattr(button, '_tw_before_busy'):
-                        del button._tw_before_busy
+                    self._set_button_busy(button, False)
                 if on_settled:
                     result = on_settled()
                     if asyncio.iscoroutine(result):
@@ -536,8 +595,7 @@ class Workbench:
             self._buttons = []
         self._buttons.append(control)
         if self.busy:
-            control._tw_before_busy = control.enabled
-            control.disable()
+            self._set_button_busy(control, True)
         control.props('flat no-caps').classes('tw-button')
         if flat:
             control.classes('tw-ghost')
@@ -659,9 +717,16 @@ class Workbench:
                 action = await flow.asend(response)
                 response = None
                 if action.kind == 'done':
+                    if action.value == 'discard' and getattr(self, 'step_editor', None):
+                        self.step_editor.discard_text_draft()
                     return action.value
                 if action.kind == 'inspect_editor':
                     if self.edit_controls and self.old_step:
+                        if getattr(self, 'step_editor', None):
+                            identity = self.step_editor.identity()
+                            await self.step_editor.flush_text_draft()
+                            if self.step_editor.identity() != identity:
+                                return 'stay'
                         try:
                             response = (self.document(), self.old_step)
                         except (TaskError, ValueError, TypeError) as exc:
@@ -737,9 +802,15 @@ class Workbench:
     def document_visibility_changed(self, visible):
         self._document_visible = bool(visible)
         self.execution_details.set_visible(self._document_visible)
+        controller = getattr(self, 'controller', None)
+        if hasattr(controller, 'set_run_views_visible'):
+            controller.set_run_views_visible(self._document_visible)
 
     async def navigate(self, page, task_id=None, step_id=None):
         navigation = self._workspace_navigation()
+        preserve_workspace = (self.page in {"tasks", "editor", "history"}
+                              and page in {"tasks", "editor", "history"}
+                              and getattr(getattr(self, "tasks_page", None), "has_workspace", False))
         planning_save = self.page == 'planning' and bool(self.planning_page.state.save_callback)
         environment_guard = (self.page == 'environment' and self.environment_page.prepare_leave is not None)
         flow = navigation.navigate(page, task_id, step_id, planning_save=planning_save,
@@ -761,7 +832,10 @@ class Workbench:
                 elif action.kind == 'leave_editor':
                     response = await self.prepare_step_editor_leave()
                 elif action.kind == 'dispose':
-                    self._dispose_page(action.value)
+                    if preserve_workspace:
+                        self._dispose_page(action.value, preserve_task_workspace=True)
+                    else:
+                        self._dispose_page(action.value)
                 elif action.kind == 'render':
                     self.edit_controls = None
                     if hasattr(self, 'tasks_page') and not hasattr(self.tasks_page, 'workspace'):
@@ -790,6 +864,14 @@ class Workbench:
 
     async def paint(self):
         self.page_generation += 1
+        if self.page in {"tasks", "editor", "history"} and self.tasks_page.has_workspace:
+            self._dispose_page(self.page, preserve_task_workspace=True)
+            if not self.task_id:
+                self.page = "tasks"
+                self.remember_route()
+            self.run_signature = self.trial_signature = None
+            await self.tasks_page.render_task_workspace()
+            return
         self._dispose_page(self.page)
         self.run_signature = self.trial_signature = None
         self.content.clear()
@@ -817,23 +899,26 @@ class Workbench:
                 "settings": self.settings,
                     }[self.page]()
 
-    def _dispose_page(self, route):
+    def _dispose_page(self, route, *, preserve_task_workspace=False):
         if hasattr(self, 'run_input_dialog'):
             self.run_input_dialog.dismiss()
-        if route in {"editor", "history"}:
-            self.tasks_page.dispose()
+        if route in {"tasks", "editor", "history"}:
+            if preserve_task_workspace:
+                self.tasks_page.dispose_details()
+            else:
+                self.tasks_page.dispose()
         if route == "editor":
             self._step_editor().dispose()
             self.step_debug_panel.dispose()
             self.step_context_panel.dispose()
             return
-        if route == "history":
+        if route in {"tasks", "history"}:
             return
         if route in {"run", "executions"}:
             self.run_page.dispose()
             return
         page_name = {
-            "tasks":"tasks_page", "sequences":"sequences_page", "history":"history_page", "plugins":"plugins_page",
+            "home":"home_page", "tasks":"tasks_page", "sequences":"sequences_page", "history":"history_page", "plugins":"plugins_page",
             "marketplace":"marketplace_page", "environment":"environment_page",
             "settings":"settings_page", "planning":"planning_page",
         }.get(route)
@@ -846,7 +931,7 @@ class Workbench:
 
     async def workbench_home(self):
         from taskweave.desktop.pages.home import HomePage, HomeActions
-        return await HomePage(
+        self.home_page = HomePage(
             self.controller,
             actions=HomeActions(
                 navigate=lambda route: self.navigate(route),
@@ -858,7 +943,8 @@ class Workbench:
                 resume_run=self.resume_home_run, end_run=self.end_home_run,
                 reconcile_run=self.reconcile_home_run),
             button=self.button, page_identity=lambda: (self.page_generation, self.page),
-            status_labels=STATUS).render()
+            status_labels=STATUS)
+        await self.home_page.render()
 
     async def _open_new_plan(self):
         # Navigation deletes the home button's slot; keep later UI work on the client.
@@ -901,8 +987,17 @@ class Workbench:
             with ui.context.client:
                 await self.run_page.open_create(task_id, on_created=lambda: self.navigate("executions"))
             return
+        if self.page == 'editor' and self.task_id == task_id and self.step_id:
+            identity = self._editor_identity()
+            await self.save_editor()
+            if not self._editor_identity_current(identity):
+                return
         self.run_page.pending_task_id = task_id
-        await self.navigate("executions")
+        try:
+            await self.navigate("executions")
+        finally:
+            if self.run_page.pending_task_id == task_id:
+                self.run_page.pending_task_id = None
 
     async def open_execution(self, run_id):
         if self.run_id != run_id:
@@ -912,6 +1007,7 @@ class Workbench:
         await self.navigate("executions")
 
     async def resume_home_run(self, run, request):
+        home = getattr(self, "home_page", None)
         command = request.get("last_command", {})
         await self.controller.call(
             "run.start", run_id=run["run_id"], command_id=command_id(),
@@ -919,19 +1015,22 @@ class Workbench:
             retry_step_id=command.get("retry"), start_step_id=command.get("from"),
             retry_execution_path=command.get("retry_execution_path"),
         )
-        await self.paint()
+        if home is not None:
+            await home.refresh()
 
     async def end_home_run(self, run):
+        home = getattr(self, "home_page", None)
         if not run.get("can_end") or not await self.confirm_end(run):
             return
         await self.controller.call(
             "run.control", run_id=run["run_id"], command_id=command_id(),
             operation="cancel" if run["status"] == "RUNNING" else "abandon",
         )
-        await self.paint()
+        if home is not None:
+            await home.refresh()
 
     async def reconcile_home_run(self, run, attempt):
-        self.run_id = run["run_id"]
+        self.run_id = attempt.get("sequence_run_id") or run["run_id"]
         if await self.navigate("executions"):
             await self.reconcile_dialog(attempt)
 
@@ -974,7 +1073,7 @@ class Workbench:
 
     async def _on_task_deleted(self, task_id):
         if self.task_id == task_id:
-            self.task_id, self.edit_controls, self.run_id = None, None, None
+            self.task_id, self.step_id, self.edit_controls, self.run_id = None, None, None, None
 
     async def _before_task_update(self):
         self._task_config_tab = None
@@ -1075,17 +1174,15 @@ class Workbench:
     async def save_editor(self):
         editor = self._step_editor()
         identity = editor.identity()
-        label = editor.view.get('save_state')
-        try:
-            saved = await editor.save(self.document())
-        except Exception:
-            if editor.identity() == identity and label and not label.is_deleted:
-                label.text = '保存失败，点击重试'
-            raise
+        await editor.flush_text_draft()
+        if editor.identity() != identity:
+            raise TaskError('EDITOR_CHANGED', '步骤已切换，请重新提交当前步骤。')
+        saved = await editor.save(self.document())
         if editor.identity() == identity:
+            editor.acknowledge_text_save(saved)
             editor.update_step_validation(saved)
-            if label and not label.is_deleted:
-                label.text = '未保存修改' if self._step_editor_is_dirty() else '已保存'
+            await editor.refresh_trial_evidence()
+        if editor.identity() == identity:
             await editor.refresh_trial_inputs(saved, preserve_values=True)
         return saved
 
@@ -1099,14 +1196,14 @@ class Workbench:
         if open_debug is None:
             raise TaskError('EDIT_CONFLICT', '当前调试入口不可用。')
         await open_debug()
+        if self.step_ai_editor.identity() == identity:
+            await self._step_editor().flush_text_draft()
         if not current():
             raise TaskError('EDIT_CONFLICT', '当前步骤或代码已变化，请重新开始调试。')
-        await self.step_debug_session.start_trial(continue_session=True)
+        await self.step_debug_session.start_trial(continue_session=True, saved=saved)
 
     async def step_for_confirmation(self):
-        if self._step_editor_is_dirty():
-            raise TaskError('STEP_UNSAVED', '请先保存步骤，再确认验证。')
-        return self.old_step
+        return await self.save_editor()
 
     async def mark_step_pending(self):
         """Compatibility delegate to the component that owns step editor state."""
@@ -1124,10 +1221,7 @@ class Workbench:
             ai_editor=self.step_ai_editor, state=self.debug_state, editor_state=self.step_state,
             views=editor.view, button=self.button, environment_select=self.environment_select,
             trial_variables=self.trial_variables, confirm_end=self.confirm_end, repaint=self.paint,
-            on_visibility=self.debug_visibility_changed,
-            poll_allowed=lambda: (getattr(self, '_document_visible', True) and not self.busy
-                                  and self.tasks_page.workspace_tab == "steps"),
-            own_timer=editor.own_timer,
+            on_visibility=self.debug_visibility_changed, refresh_trial_evidence=editor.refresh_trial_evidence,
         )
         return StepEditorRenderContext(
             state=self.step_state, context_state=self.context_state, debug_drawer=drawer,
@@ -1167,10 +1261,6 @@ class Workbench:
         self.debug_feedback = None
         self.debug_feedback_run_id = None
         self.debug_removed_feedback = set()
-
-    async def settle_trial_start(self, run_id, timeout=0.8):
-        """Compatibility delegate to the component that owns debug run lifecycle."""
-        return await self.step_debug_session.settle_trial_start(run_id, timeout)
 
     async def resume_inputs(self, run, values, step_inputs=None):
         """Compatibility delegate to RunInputDialog's pause/resume flow."""
@@ -1283,32 +1373,30 @@ class Workbench:
         current = await self.controller.call('run.get', run_id=run['run_id'])
         from taskweave.core.task_flow import is_linear_flow
         definition = json.loads(current['definition_json'])
-        if not is_linear_flow(definition.get('flow', {'version': 2, 'root': {'id': 'root', 'kind': 'sequence', 'children': []}})):
-            failed = next((a for a in reversed(current['attempts'])
-                           if a['valid'] and a['status'] == 'FAILED'), None)
-            if any(a['step_id'] == step['step_id'] and a['valid'] and a['status'] == 'SUCCEEDED'
-                   for a in current['attempts']):
-                ui.notify('已完成的流程实例请新建执行后重做', type='warning')
-                return
-            await self.controller.call('run.start', run_id=run['run_id'], command_id=command_id(),
-                                       mode='UNTIL', target_step_id=step['step_id'],
-                                       retry_execution_path=failed['execution_path'] if failed else None)
-            self.run_signature = self.execution_signature = None
-            await self.refresh_run()
-            return
+        controlled = not is_linear_flow(definition.get('flow', {'version': 2, 'root': {'id': 'root', 'kind': 'sequence', 'children': []}}))
+        checkpoints = (await self.controller.run_request(run['run_id'])).get('flow_checkpoints', {}) if controlled else {}
         succeeded = any(a['step_id'] == step['step_id'] and a['valid'] and a['status'] == 'SUCCEEDED' for a in current['attempts'])
         with ui.dialog() as dialog, ui.card().classes('w-full max-w-xl'):
             ui.label('执行到：' + step['name']).classes('text-lg')
             start = None
-            if succeeded:
+            if succeeded and (not controlled or step['step_id'] in checkpoints):
                 definition = json.loads(current['definition_json'])['steps']
                 index = next(i for i, st in enumerate(definition) if st['step_id'] == step['step_id'])
-                start = ui.select({st['step_id']: f"{i+1}. {st['name']}" for i, st in enumerate(definition[:index+1])}, value=step['step_id'], label='开始步骤').classes('w-full')
+                starts = definition[:index+1]
+                if controlled:
+                    target_order = checkpoints.get(step['step_id'], {}).get('order', -1)
+                    starts = sorted([st for st in definition if st['step_id'] in checkpoints
+                                     and checkpoints[st['step_id']]['order'] <= target_order],
+                                    key=lambda st: checkpoints[st['step_id']]['order'])
+                options = {st['step_id']: f"{i+1}. {st['name']}" for i, st in enumerate(starts)}
+                start = ui.select(options, value=step['step_id'], label='开始步骤').classes('w-full')
+                if controlled:
+                    ui.label('循环内从该步骤首次执行的位置重新开始；未经过目标步骤则继续至流程结束。').classes('text-sm text-gray-500')
                 ui.label('开始步骤及后续结果将清空，前面的结果保留。')
             with ui.row().classes("w-full items-center gap-2 flex-wrap"):
-                if succeeded:
+                if start is not None:
                     ui.button('从所选步骤重新执行到此步', on_click=lambda: dialog.submit('partial'))
-                else:
+                elif current['status'] != 'SUCCEEDED':
                     ui.button('从前面未执行的步骤继续到此步', on_click=lambda: dialog.submit('continue'))
                 ui.button('清理本次结果，从头执行到此步', on_click=lambda: dialog.submit('restart')).props('outline')
                 ui.button('取消', on_click=lambda: dialog.submit(None)).props('flat')
@@ -1320,7 +1408,8 @@ class Workbench:
             await self.controller.call('run.restart', run_id=self.run_id, command_id=command_id(), target_step_id=step['step_id'], start_step_id=start.value if choice == 'partial' else None)
         else:
             failed = next((a for a in current['attempts'] if a['valid'] and a['status'] == 'FAILED'), None)
-            await self.controller.call('run.start', run_id=self.run_id, command_id=command_id(), mode='UNTIL', target_step_id=step['step_id'], retry_step_id=failed['step_id'] if failed else None)
+            await self.controller.call('run.start', run_id=self.run_id, command_id=command_id(), mode='UNTIL', target_step_id=step['step_id'],
+                **({'retry_execution_path': failed['execution_path'] if failed else None} if controlled else {'retry_step_id': failed['step_id'] if failed else None}))
         self.run_signature = self.execution_signature = None
         await self.refresh_run()
 
@@ -1352,12 +1441,14 @@ class Workbench:
             async def submit():
                 if decision.value not in {'completed', 'not_completed'}:
                     raise TaskError('RECONCILIATION_INVALID', '请选择业务结果')
+                owner = attempt.get('sequence_run_id')
                 await self.controller.call(
-                    "run.reconcile",
+                    "sequence.run.reconcile" if owner else "run.reconcile",
                     attempt_id=attempt["attempt_id"],
                     decision=decision.value,
                     evidence={"manual_query": evidence.value.strip()} if (evidence.value or "").strip() else {},
                     command_id=command_id(),
+                    **({'sequence_run_id': owner, 'execution_path': attempt['sequence_execution_path']} if owner else {}),
                 )
                 dialog.close()
                 await self.refresh_run()
@@ -1367,16 +1458,32 @@ class Workbench:
                 save = self.button("保存核对结果", submit, primary=True)
             def update_save():
                 enabled = decision.value in {'completed', 'not_completed'}
-                if hasattr(save, '_tw_before_busy'):
-                    save._tw_before_busy = enabled
-                else:
-                    save.set_enabled(enabled)
+                save.set_enabled(enabled)
             update_save()
             decision.on_value_change(lambda _: update_save())
         dialog.open()
 
     async def step_result_dialog(self, run, step, attempt_id=None):
-        return await self.result_viewer.step_result_dialog(run, step, attempt_id)
+        source = ui.context.slot.parent
+        source_dialogs = tuple(element for element in source.ancestors(include_self=True)
+                               if isinstance(element, ui.dialog))
+        request = self._result_dialog_request = object()
+
+        def selection():
+            return (self.page_generation, self.page, self.task_id, self.run_id,
+                    self.step_id, self.step_state.generation,
+                    self.execution_state.selected_step_run_id, self.execution_state.selected_step_id,
+                    self.tasks_page.workspace_tab, self.tasks_page.workspace_switch_generation,
+                    self.trials.get(self.step_id), self.step_editor.active_section)
+
+        origin = selection()
+
+        def is_current():
+            return (self._result_dialog_request is request and selection() == origin
+                    and not source.is_deleted
+                    and all(not dialog.is_deleted and dialog.value for dialog in source_dialogs))
+
+        return await self.result_viewer.step_result_dialog(run, step, attempt_id, is_current=is_current)
 
     async def render_result_view(self, kind, payload, stored):
         return await self.result_viewer.render_result_view(kind, payload, stored)

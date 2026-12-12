@@ -2,117 +2,194 @@
 import asyncio
 import json
 import os
-from pathlib import Path
+import shutil
 import sys
 import tempfile
 import threading
 import unittest
+from contextlib import ExitStack
+from pathlib import Path
 from unittest.mock import patch
+
 from taskweave.application.service import Application
-from taskweave.core.validation import content_tree,TaskError
-from taskweave.infrastructure.storage import uid
+from taskweave.core.validation import TaskError, content_tree
+from taskweave.infrastructure.sqlite_storage import uid
 from tests.fixtures.baota_server import BaotaServer
+from tests.fixtures.devops_steps import (
+    PREVIEW_CAPABILITIES,
+    PREVIEW_STEP,
+    SIMULATOR_CAPABILITIES,
+    SIMULATOR_STEP,
+    SITE_CAPABILITIES,
+    SITE_STEP,
+)
+from tests.fixtures.uniapp_project import compatible_test_node, install_jest_report_protocol, project
 
-ROOT=Path(__file__).resolve().parents[1]
-WP_CAPS=['baota_dashboard.create_site','baota_dashboard.create_database','ssh.upload','wordpress.core_download','wordpress.config_create','wordpress.core_install','wordpress.create_post','playwright.page_open','playwright.page_assert_text','playwright.page_screenshot','wordpress.backup','baota_dashboard.create_backup','wordpress.file','wordpress.json','playwright.image']
-MINI_CAPS=['uniapp.inspect','uniapp.build','uniapp.check_artifact','uniapp.run_tests','uniapp.collect_report','wechat_dev.connect','wechat_dev.navigate','wechat_dev.tap','wechat_dev.assert_page','wechat_dev.assert_element','wechat_dev.screenshot','wechat_dev.read_logs','wechat_dev.disconnect','tidb.query','uniapp.file','uniapp.json','wechat_dev.image','wechat_dev.json']
+FIXTURES = Path(__file__).parent / "fixtures"
 
-def example(name):return (ROOT/'examples/devops'/name).read_text()
 
-def save_confirm(app,task,source,capabilities,env):
-    step=app.steps.save(task,{'name':'controlled workflow','capabilities':capabilities,'step_content':source})
-    app.confirm_step_manual(step['step_id'],step['content_hash'],environment_id=env)
+def prepare_miniprogram(root, *, preview):
+    project(root)
+    install_jest_report_protocol(root)
+    node = compatible_test_node()
+    output = str(root / "dist/build/mp-weixin")
+    settings = {
+        "uniapp_config": {
+            "project_root": str(root),
+            "kind": "cli",
+            "node_path": node,
+            "node_major": 22,
+            "package_manager": shutil.which("npm"),
+            "build_scripts": {
+                "production:mp-weixin": {"script": "build:mp-weixin", "completion": "BUILD_COMPLETE"}
+            },
+            "outputs": {"production:mp-weixin": "dist/build/mp-weixin"},
+            "test_scripts": {"mp-weixin": {"script": "test:mp-weixin", "forwards_jest_args": True}},
+            "report_root": ".reports",
+        },
+        "miniprogram_config": {
+            "project_root": output,
+            "node_path": node,
+            "module_root": str(root / "deps"),
+            "mode": "attach",
+            "endpoint": "ws://127.0.0.1:19560",
+            "storage_namespace": "tw-workflow:",
+        },
+    }
+    inputs = {
+        "expected_page": "pages/index/index",
+        "element_assertion": {"selector": "#marker", "text": "owned-fixture"},
+        "test_suite": {"platform": "mp-weixin", "file": "a.test.js", "case": "selected case"},
+        "allow_unverified_simulator_root": True,
+    }
+    bridge = (FIXTURES / "wechat_sdk.cjs").read_text().replace("pages/main/main", inputs["expected_page"])
+    if preview:
+        # The CI protocol requires an AppID in the same format in all three doubles.
+        app_id = "wx0123456789abcdef"
+        for name in ("manifest.json", "build.cjs"):
+            path = root / name
+            path.write_text(path.read_text().replace("touristappid", app_id))
+        bridge = bridge.replace("touristappid", app_id)
+        ci = root / "ci/node_modules/miniprogram-ci"
+        ci.mkdir(parents=True)
+        (ci / "package.json").write_text('{"name":"miniprogram-ci","version":"2.1.48","main":"index.js"}')
+        shutil.copyfile(FIXTURES / "wechat_ci.cjs", ci / "index.js")
+        settings["wechat_release_config"] = {
+            "project_root": output,
+            "node_path": node,
+            "module_root": str(root / "ci"),
+            "private_key_ref": "release",
+        }
+        inputs["preview"] = {"page_path": inputs["expected_page"], "search_query": "a=1&b=2", "scene": 1011}
+        inputs["upload_version"] = "1.2.3"
+    sdk = root / "deps/node_modules/miniprogram-automator"
+    sdk.mkdir(parents=True)
+    (sdk / "package.json").write_text('{"name":"miniprogram-automator","version":"0.12.1","main":"index.cjs"}')
+    (sdk / "index.cjs").write_text(bridge)
+    return settings, inputs
+
+
+def save_confirm(app, task, source, capabilities, env):
+    step = app.steps.save(task, {
+        "name": "controlled workflow", "capabilities": capabilities, "step_content": source,
+    })
+    app.confirm_step_manual(step["step_id"], step["content_hash"], environment_id=env)
     return step
 
-def execute(app,task,env,inputs=None):
-    run=app.runs.create(task,environment_id=env,inputs=inputs or {})['run_id'];app.runs.start(run,uid());return run,app.runs.wait(run,timeout=25)
+
+def execute(app, task, env, inputs=None):
+    run = app.runs.create(task, environment_id=env, inputs=inputs or {})["run_id"]
+    app.runs.start(run, uid())
+    return run, app.runs.wait(run, timeout=25)
+
 
 class DevopsWorkflowTests(unittest.TestCase):
-    def test_both_examples_are_import_free_registered_step_functions(self):
-        for name,caps in [('wordpress_site.py',WP_CAPS),('miniprogram_selftest.py',MINI_CAPS),('miniprogram_preview.py',MINI_CAPS+['wechat_dev.check_environment','wechat_dev.preview','wechat_dev.upload'])]:
-            tree=content_tree(example(name),caps);self.assertTrue(tree)
+    def test_protocol_steps_are_valid_with_declared_capabilities(self):
+        for name, source, capabilities in (
+            ("site", SITE_STEP, SITE_CAPABILITIES),
+            ("simulator", SIMULATOR_STEP, SIMULATOR_CAPABILITIES),
+            ("preview", PREVIEW_STEP, PREVIEW_CAPABILITIES),
+        ):
+            with self.subTest(name=name):
+                self.assertTrue(content_tree(source, capabilities))
 
     def test_workflow_persists_real_command_artifact(self):
         with tempfile.TemporaryDirectory() as home,tempfile.TemporaryDirectory() as root,Application(home) as app:
             app.configure_plugin('process',True);env=app.environments.save('owned process',{'process_root':root},{})['environment_id'];task=app.tasks.create('finite real process')['task_id']
             source='async def run(ctx, inputs):\n    command = await ctx.call("process.run", '+repr({'executable':sys.executable,'args':['-c','from pathlib import Path;Path("report.txt").write_text("real worker report");print("completed")']})+')\n    files = await ctx.call("process.collect_artifacts", {"paths":["report.txt"]})\n    return ctx.result(data=command, outputs=[ctx.output("process.file","report",files["artifacts"][0])])'
             step=save_confirm(app,task,source,['process.run','process.collect_artifacts','process.file'],env);run,done=execute(app,task,env)
-            self.assertEqual(done['status'],'SUCCEEDED');self.assertEqual(app.repo.read_output(run,step['step_id'])['stdout'],'completed\n');self.assertEqual(len([r for r in done['results'] if r['handler_id']=='process.file']),1)
+            self.assertEqual(done['status'],'SUCCEEDED');self.assertEqual(app.repositories.results.read_output(run,step['step_id'])['stdout'],'completed\n');self.assertEqual(len([r for r in done['results'] if r['handler_id']=='process.file']),1)
             result=app.runs.read_result(next(r['result_id'] for r in done['results'] if r['handler_id']=='process.file'));self.assertIn('data',result);self.assertEqual(next((Path(home)/'tasks'/task/'artifacts').rglob('report')).read_text(),'real worker report')
 
     def test_failed_business_action_does_not_produce_success_report(self):
-        source=example('wordpress_site.py')
         with tempfile.TemporaryDirectory() as home,tempfile.TemporaryDirectory() as root:
             server=BaotaServer(root).start();self.addCleanup(server.close);server.overrides['AddDatabase']={'status':False,'msg':'owned controlled database rejection'}
             with patch.dict(os.environ,{'TW_WORKFLOW_PANEL':server.secret,'TW_WORKFLOW_DB':'owned-database-secret'}),Application(home) as app:
-                for plugin in ('process','baota_dashboard','ssh','wordpress','playwright'):app.configure_plugin(plugin,True)
+                for plugin in ('process','bt_panel','ssh','wordpress','playwright'):app.configure_plugin(plugin,True)
                 env=app.environments.save('owned protocol',{'process_root':root,'baota_url':server.url,'baota_allow_http':True,'baota_api_secret_ref':'panel'},{'panel':'env:TW_WORKFLOW_PANEL','db':'env:TW_WORKFLOW_DB'})['environment_id'];task=app.tasks.create('earlier committed artifact then real business rejection')['task_id']
                 inputs={'site':{'domain':'workflow.test','path':'/www/wwwroot/workflow.test'},'database':{'name':'wf_db','username':'wf_user','password_ref':'db','access':'127.0.0.1'},'page_assertion':{'selector':'#owned','text':'Owned'}}
                 app.tasks.update(task,name='controlled workflow',input_schema={'type':'object','properties':{k:{'type':'object','default':v} for k,v in inputs.items()}})
                 first='async def run(ctx, inputs):\n    await ctx.call("process.run", '+repr({'executable':sys.executable,'args':['-c','from pathlib import Path;Path("report.txt").write_text("earlier evidence")']})+')\n    files=await ctx.call("process.collect_artifacts", {"paths":["report.txt"]})\n    return ctx.result(data={"stage":"prepared"},outputs=[ctx.output("process.file","prior",files["artifacts"][0])])'
                 prior=save_confirm(app,task,first,['process.run','process.collect_artifacts','process.file'],env)
-                second=save_confirm(app,task,source,WP_CAPS,env)
+                second = save_confirm(app, task, SITE_STEP, SITE_CAPABILITIES, env)
                 run,done=execute(app,task,env);self.assertEqual(done['status'],'FAILED');self.assertEqual(done['attempts'][-1]['error_code'],'BAOTA_BUSINESS_FAILED')
-                self.assertEqual(app.repo.read_output(run,prior['step_id']),{'stage':'prepared'})
-                with self.assertRaises(TaskError):app.repo.read_output(run,second['step_id'])
-                self.assertTrue(any(row['handler_id']=='baota_dashboard.operation_failure' for row in done['results']));self.assertFalse(any(row['handler_id']=='wordpress.json' for row in done['results']))
-                failure=app.runs.read_result(next(row['result_id'] for row in done['results'] if row['handler_id']=='baota_dashboard.operation_failure'))['data'];self.assertEqual(failure['action_id'],'baota_dashboard.create_database');self.assertEqual(failure['error_code'],'BAOTA_BUSINESS_FAILED')
+                self.assertEqual(app.repositories.results.read_output(run,prior['step_id']),{'stage':'prepared'})
+                with self.assertRaises(TaskError):app.repositories.results.read_output(run,second['step_id'])
+                self.assertTrue(any(row['handler_id']=='bt_panel.operation_failure' for row in done['results']));self.assertFalse(any(row['handler_id']=='wordpress.json' for row in done['results']))
+                failure=app.runs.read_result(next(row['result_id'] for row in done['results'] if row['handler_id']=='bt_panel.operation_failure'))['data'];self.assertEqual(failure['action_id'],'bt_panel.create_database');self.assertEqual(failure['error_code'],'BAOTA_BUSINESS_FAILED')
                 decoded=[app.runs.read_result(row['result_id']) for row in done['results']];self.assertEqual(next((Path(home)/'tasks'/task/'artifacts').rglob('prior')).read_text(),'earlier evidence');self.assertNotIn(server.secret,json.dumps(decoded));self.assertNotIn('owned-database-secret',json.dumps(decoded));self.assertTrue(any(action=='AddDatabase' for _,_,action,_ in server.requests))
 
-    def test_miniprogram_example_real_worker_protocol_outputs_and_existing_suite(self):
-        import shutil
-        from tests.fixtures.uniapp_project import project,compatible_test_node,install_jest_report_protocol
-        with tempfile.TemporaryDirectory() as home,tempfile.TemporaryDirectory() as directory,Application(home) as app:
-            root=Path(directory);project(root);install_jest_report_protocol(root)
-            sdk=root/'deps/node_modules/miniprogram-automator';sdk.mkdir(parents=True);(sdk/'package.json').write_text('{"name":"miniprogram-automator","version":"0.12.1","main":"index.cjs"}');(sdk/'index.cjs').write_bytes((ROOT/'tests/fixtures/wechat_sdk.cjs').read_bytes().replace(b'pages/main/main',b'pages/index/index'))
-            node=compatible_test_node();output=root/'dist/build/mp-weixin'
-            config={'project_root':str(root),'kind':'cli','node_path':node,'node_major':22,'package_manager':shutil.which('npm'),'build_scripts':{'production:mp-weixin':{'script':'build:mp-weixin','completion':'BUILD_COMPLETE'}},'outputs':{'production:mp-weixin':'dist/build/mp-weixin'},'test_scripts':{'mp-weixin':{'script':'test:mp-weixin','forwards_jest_args':True}},'report_root':'.reports'}
-            wechat={'project_root':str(output),'node_path':node,'module_root':str(root/'deps'),'mode':'attach','endpoint':'ws://127.0.0.1:19560','storage_namespace':'tw-workflow:'}
-            for plugin in ('uniapp','wechat_dev','tidb'):app.configure_plugin(plugin,True)
-            env=app.environments.save('owned compiler/SDK protocols',{'uniapp_config':config,'wechat_dev_config':wechat},{})['environment_id']
-            inputs={'environment':'production','expected_page':'pages/index/index','element_assertion':{'selector':'#marker','text':'owned-fixture'},'test_suite':{'platform':'mp-weixin','file':'a.test.js','case':'selected case'}}
-            task=app.tasks.create('whole mini example controlled boundary',input_schema={'type':'object','properties':{k:{'default':v} for k,v in inputs.items()}})['task_id']
-            step=save_confirm(app,task,example('miniprogram_selftest.py'),MINI_CAPS,env);run,done=execute(app,task,env)
-            self.assertEqual(done['status'],'SUCCEEDED',done['attempts']);report=app.repo.read_output(run,step['step_id']);self.assertTrue(report['passed']);self.assertTrue(report['suite']['passed']);self.assertEqual(report['connection']['result']['identity_level'],'appid_and_page');self.assertFalse(report['connection']['result']['root_verified'])
-            handlers={r['handler_id'] for r in done['results']};self.assertTrue({'uniapp.file','uniapp.json','wechat_dev.image','wechat_dev.json'}<=handlers)
-            for reference in done['results']:self.assertIsNotNone(app.runs.read_result(reference['result_id']))
-            self.assertTrue(next((Path(home)/'tasks'/task/'artifacts').rglob('simulator_screenshot')).read_bytes().startswith(b'\x89PNG'))
+    def _run_miniprogram(self, *, preview):
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        home = stack.enter_context(tempfile.TemporaryDirectory())
+        directory = stack.enter_context(tempfile.TemporaryDirectory())
+        settings, inputs = prepare_miniprogram(Path(directory), preview=preview)
+        if preview:
+            stack.enter_context(patch.dict(os.environ, {"TW_RELEASE_KEY": "fixture-private-key"}))
+        app = stack.enter_context(Application(home))
+        for plugin in ("uniapp", "miniprogram"):
+            app.configure_plugin(plugin, True)
+        secrets = {"release": "env:TW_RELEASE_KEY"} if preview else {}
+        env = app.environments.save("compiler and SDK protocols", settings, secrets)["environment_id"]
+        schema = {"type": "object", "properties": {k: {"default": v} for k, v in inputs.items()}}
+        task = app.tasks.create("simulator protocol", input_schema=schema)["task_id"]
+        if preview:
+            step = save_confirm(app, task, PREVIEW_STEP, PREVIEW_CAPABILITIES, env)
+        else:
+            step = save_confirm(app, task, SIMULATOR_STEP, SIMULATOR_CAPABILITIES, env)
+        run, done = execute(app, task, env)
+        self.assertEqual(done["status"], "SUCCEEDED", done["attempts"])
+        report = app.repositories.results.read_output(run, step["step_id"])
+        self.assertTrue(report["passed"])
+        self.assertTrue(report["suite"]["passed"])
+        self.assertEqual(report["connection"]["result"]["identity_level"], "appid_and_page")
+        self.assertFalse(report["connection"]["result"]["root_verified"])
+        handlers = {r["handler_id"] for r in done["results"]}
+        self.assertTrue({"uniapp.file", "uniapp.json", "miniprogram.image", "miniprogram.json"} <= handlers)
+        for reference in done["results"]:
+            self.assertIsNotNone(app.runs.read_result(reference["result_id"]))
+        artifacts = Path(home) / "tasks" / task / "artifacts"
+        self.assertTrue(next(artifacts.rglob("simulator_screenshot")).read_bytes().startswith(b"\x89PNG"))
+        return app, task, env, report, artifacts
 
-    def test_preview_example_builds_selftests_and_persists_qr_with_real_worker(self):
-        import shutil
-        from tests.fixtures.uniapp_project import project,compatible_test_node,install_jest_report_protocol
-        with tempfile.TemporaryDirectory() as home,tempfile.TemporaryDirectory() as directory,Application(home) as app:
-            root=Path(directory);project(root);install_jest_report_protocol(root)
-            for name in ('manifest.json','build.cjs'):
-                source=root/name;source.write_text(source.read_text().replace('touristappid','wx0123456789abcdef'))
-            ci=root/'ci/node_modules/miniprogram-ci';ci.mkdir(parents=True)
-            (ci/'package.json').write_text('{"name":"miniprogram-ci","version":"2.1.48","main":"index.js"}')
-            (ci/'index.js').write_bytes((ROOT/'tests/fixtures/wechat_ci.cjs').read_bytes())
-            sdk=root/'deps/node_modules/miniprogram-automator';sdk.mkdir(parents=True);(sdk/'package.json').write_text('{"name":"miniprogram-automator","version":"0.12.1","main":"index.cjs"}');(sdk/'index.cjs').write_bytes((ROOT/'tests/fixtures/wechat_sdk.cjs').read_bytes().replace(b'pages/main/main',b'pages/index/index').replace(b'touristappid',b'wx0123456789abcdef'))
-            node=compatible_test_node();output=root/'dist/build/mp-weixin'
-            config={'project_root':str(root),'kind':'cli','node_path':node,'node_major':22,'package_manager':shutil.which('npm'),'build_scripts':{'production:mp-weixin':{'script':'build:mp-weixin','completion':'BUILD_COMPLETE'}},'outputs':{'production:mp-weixin':'dist/build/mp-weixin'},'test_scripts':{'mp-weixin':{'script':'test:mp-weixin','forwards_jest_args':True}},'report_root':'.reports'}
-            wechat={'project_root':str(output),'node_path':node,'module_root':str(root/'deps'),'mode':'attach','endpoint':'ws://127.0.0.1:19560','storage_namespace':'tw-workflow:'}
-            for plugin in ('uniapp','wechat_dev','tidb'):app.configure_plugin(plugin,True)
-            env=app.environments.save('owned compiler/SDK protocols',{'uniapp_config':config,'wechat_dev_config':wechat,'wechat_release_config':{'project_root':str(output),'node_path':node,'module_root':str(root/'ci'),'private_key_ref':'release'}},{'release':'env:TW_RELEASE_KEY'})['environment_id']
-            inputs={'allow_unverified_simulator_root':True,'preview':{'page_path':'pages/index/index','search_query':'a=1&b=2','scene':1011},'upload_version':'1.2.3','environment':'production','expected_page':'pages/index/index','element_assertion':{'selector':'#marker','text':'owned-fixture'},'test_suite':{'platform':'mp-weixin','file':'a.test.js','case':'selected case'}}
-            task=app.tasks.create('whole mini example controlled boundary',input_schema={'type':'object','properties':{k:{'default':v} for k,v in inputs.items()}})['task_id']
-            step=save_confirm(app,task,example('miniprogram_preview.py'),MINI_CAPS+['wechat_dev.check_environment','wechat_dev.preview','wechat_dev.upload'],env);
-            with patch.dict(os.environ,{'TW_RELEASE_KEY':'fixture-private-key'}):run,done=execute(app,task,env)
-            self.assertEqual(done['status'],'SUCCEEDED',done['attempts']);report=app.repo.read_output(run,step['step_id']);self.assertTrue(report['passed']);self.assertTrue(report['suite']['passed']);self.assertEqual(report['connection']['result']['identity_level'],'appid_and_page');self.assertFalse(report['connection']['result']['root_verified'])
-            handlers={r['handler_id'] for r in done['results']};self.assertTrue({'uniapp.file','uniapp.json','wechat_dev.image','wechat_dev.json'}<=handlers)
-            for reference in done['results']:self.assertIsNotNone(app.runs.read_result(reference['result_id']))
-            self.assertTrue(next((Path(home)/'tasks'/task/'artifacts').rglob('simulator_screenshot')).read_bytes().startswith(b'\x89PNG'))
-            self.assertEqual(report['preview']['remote_state'],'completed')
-            self.assertEqual(report['upload']['version'],'1.2.3')
-            self.assertTrue(next((Path(home)/'tasks'/task/'artifacts').rglob('preview_qr')).read_bytes().startswith(b'\x89PNG'))
-            rejected_run,rejected=execute(app,task,env,{'allow_unverified_simulator_root':False})
-            self.assertEqual(rejected['status'],'FAILED')
-            self.assertIn('runtime project root is unverified',rejected['attempts'][-1]['error_summary'])
-            self.assertFalse(any(row['handler_id']=='wechat_dev.image' for row in rejected['results']))
+    def test_miniprogram_worker_persists_suite_and_simulator_outputs(self):
+        self._run_miniprogram(preview=False)
+
+    def test_preview_worker_persists_qr_and_checks_simulator_root(self):
+        app, task, env, report, artifacts = self._run_miniprogram(preview=True)
+        self.assertEqual(report["preview"]["remote_state"], "completed")
+        self.assertEqual(report["upload"]["version"], "1.2.3")
+        self.assertTrue(next(artifacts.rglob("preview_qr")).read_bytes().startswith(b"\x89PNG"))
+        _, rejected = execute(app, task, env, {"allow_unverified_simulator_root": False})
+        self.assertEqual(rejected["status"], "FAILED")
+        self.assertIn("runtime project root is unverified", rejected["attempts"][-1]["error_summary"])
+        self.assertFalse(any(row["handler_id"] == "miniprogram.image" for row in rejected["results"]))
+
 
 @unittest.skipUnless(os.getenv('TW_DEVOPS_BROWSER_PATH'),'explicit owned Chromium path required')
 class DevopsControlledBrowserTests(unittest.IsolatedAsyncioTestCase):
-    async def test_wordpress_example_full_registered_controlled_route_and_saved_outputs(self):
+    async def test_wordpress_worker_persists_backup_and_browser_outputs(self):
         """WP/panel protocols + genuine SSH/process/HTTP/Chromium/worker, not PHP E2E."""
         from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
         import tarfile
@@ -158,9 +235,19 @@ else: print('unsupported owned protocol command',a,file=sys.stderr);sys.exit(7)
             inputs={'site':{'domain':'controlled.test','path':'/www/wwwroot/controlled.test'},'database':{'name':'wf_db','username':'wf_user','password_ref':'db','access':'127.0.0.1'},'transfer':{'local_path':str(transfer),'remote_path':str(root/'uploaded.txt')},'core':{'version':'7.1.2','locale':'en_US'},'configuration':{'dbname':'wf_db','dbuser':'wf_user','dbhost':'127.0.0.1','dbprefix':'wf_','db_password_ref':'db'},'install':{'url':url,'title':'Owned controlled','admin_user':'owner','admin_email':'owner@controlled.test','admin_password_ref':'admin'},'content':{'post_type':'page','title':'Owned controlled','status':'publish','content':'Verified controlled route'},'page_url':url,'page_assertion':{'selector':'#owned','text':'Owned controlled'},'backup':{'tables':['wf_posts']}}
             def run():
                 with patch.dict(os.environ,{'TW_DEPLOY_PANEL':panel.secret,'TW_DEPLOY_DB':'owned-db-secret','TW_DEPLOY_ADMIN':'owned-admin-secret','TW_SSH_PASSWORD':'test-password'}),Application(home) as app:
-                    for plugin in ('baota_dashboard','ssh','wordpress','playwright'):app.configure_plugin(plugin,True)
-                    env=app.environments.save('controlled complete route',environment,{'panel':'env:TW_DEPLOY_PANEL','db':'env:TW_DEPLOY_DB','admin':'env:TW_DEPLOY_ADMIN','password':'env:TW_SSH_PASSWORD'})['environment_id'];task=app.tasks.create('full controlled WordPress example',input_schema={'type':'object','properties':{k:{'default':v} for k,v in inputs.items()}})['task_id'];step=save_confirm(app,task,example('wordpress_site.py'),WP_CAPS,env);run_id,done=execute(app,task,env)
-                    self.assertEqual(done['status'],'SUCCEEDED',{'attempts':[(a['error_code'],a['error_phase']) for a in done['attempts']],'panel_actions':[(action,params.get('path'),params.get('filename')) for _,_,action,params in panel.requests]});self.assertTrue(app.repo.read_output(run_id,step['step_id'])['passed'])
+                    for plugin in ('bt_panel','ssh','wordpress','playwright'):app.configure_plugin(plugin,True)
+                    secrets = {
+                        "panel": "env:TW_DEPLOY_PANEL",
+                        "db": "env:TW_DEPLOY_DB",
+                        "admin": "env:TW_DEPLOY_ADMIN",
+                        "password": "env:TW_SSH_PASSWORD",
+                    }
+                    env = app.environments.save("controlled complete route", environment, secrets)["environment_id"]
+                    schema = {"type": "object", "properties": {k: {"default": v} for k, v in inputs.items()}}
+                    task = app.tasks.create("WordPress protocol", input_schema=schema)["task_id"]
+                    step = save_confirm(app, task, SITE_STEP, SITE_CAPABILITIES, env)
+                    run_id, done = execute(app, task, env)
+                    self.assertEqual(done['status'],'SUCCEEDED',{'attempts':[(a['error_code'],a['error_phase']) for a in done['attempts']],'panel_actions':[(action,params.get('path'),params.get('filename')) for _,_,action,params in panel.requests]});self.assertTrue(app.repositories.results.read_output(run_id,step['step_id'])['passed'])
                     handlers={r['handler_id'] for r in done['results']};self.assertTrue({'wordpress.json','wordpress.file','playwright.image'}<=handlers)
                     for result in done['results']:self.assertIsNotNone(app.runs.read_result(result['result_id']))
                     files=Path(home)/'tasks'/task/'artifacts';archive=next(files.rglob('site_backup'));image=next(files.rglob('site_screenshot'));self.assertTrue(image.read_bytes().startswith(b'\x89PNG'))

@@ -5,7 +5,8 @@ from pathlib import Path
 import sqlite3
 from taskweave.core.ports import Scope, StepResult, ResultRequest
 from taskweave.core.validation import TaskError
-from taskweave.infrastructure.storage import uid, Results
+from taskweave.infrastructure.storage import Results
+from taskweave.infrastructure.sqlite_storage import uid
 from taskweave.infrastructure.sqlite_storage import initialize
 from tests._core_fixture import CoreFixture
 
@@ -15,7 +16,7 @@ class StorageIntegrityTests(CoreFixture):
         self.confirm(self.step(task, "async def run(ctx, inputs):\n    return ctx.result()\n"))
         self.assertEqual(self.run_task(task)["status"], "SUCCEEDED")
         # The coordinator prepares the shared database before workers start.
-        with closing(sqlite3.connect(self.app.repo.task_path(task))) as db:
+        with closing(sqlite3.connect(self.app.storage.task_path(task))) as db:
             self.assertEqual(db.execute("SELECT * FROM step_outputs").fetchall(), [])
             self.assertEqual(db.execute("SELECT * FROM result_receipts").fetchall(), [])
 
@@ -26,7 +27,7 @@ class StorageIntegrityTests(CoreFixture):
         self.assertFalse(results.path.exists())
 
     def test_custom_table_isolation_parsing_cleanup(self):
-        source = 'async def run(ctx, inputs):\n    return ctx.result(outputs=[ctx.output("demo.table", "items", [{"value": inputs["v"]}])])\n'
+        source = 'async def run(ctx, inputs):\n    return ctx.result(outputs=[ctx.output("fixture.table", "items", [{"value": inputs["v"]}])])\n'
         tasks = []
         for v in ("first", "second"):
             task = self.task()
@@ -36,22 +37,22 @@ class StorageIntegrityTests(CoreFixture):
                     task,
                     source,
                     bindings={"v": {"literal": v}},
-                    capabilities=["demo.table"],
+                    capabilities=["fixture.table"],
                 ),
                 {"v": v},
             )
             run = self.run_task(task)
             ref = run["results"][0]
             self.assertEqual(
-                self.app.repo.read_result(ref["result_id"], self.app.registry)["data"],
+                self.app.repositories.results.read_result(ref["result_id"], self.app.registry)["data"],
                 [v],
             )
-            self.app.repo.delete_result(ref["result_id"])
+            self.app.repositories.results.delete_result(ref["result_id"])
             with self.assertRaises(TaskError):
-                self.app.repo.read_result(ref["result_id"], self.app.registry)
-        self.app.repo.delete_task(tasks[0])
-        self.assertFalse(self.app.repo.task_path(tasks[0]).exists())
-        self.assertTrue(self.app.repo.task_path(tasks[1]).exists())
+                self.app.repositories.results.read_result(ref["result_id"], self.app.registry)
+        self.app.repositories.tasks.delete_task(tasks[0])
+        self.assertFalse(self.app.storage.task_path(tasks[0]).exists())
+        self.assertTrue(self.app.storage.task_path(tasks[1]).exists())
 
     def test_existing_unknown_schema_is_preserved(self):
         path = self.home / "unknown.db"
@@ -65,13 +66,13 @@ class StorageIntegrityTests(CoreFixture):
 
     def test_result_save_failure_does_not_retry_business(self):
         task = self.task()
-        source = 'async def run(ctx, inputs):\n    return ctx.result(outputs=[ctx.output("demo.table", "items", [{"value": inputs["v"]}])])\n'
+        source = 'async def run(ctx, inputs):\n    return ctx.result(outputs=[ctx.output("fixture.table", "items", [{"value": inputs["v"]}])])\n'
         self.confirm(
             self.step(
                 task,
                 source,
                 bindings={"v": {"ref": {"source": "task", "pointer": "/v"}}},
-                capabilities=["demo.table"],
+                capabilities=["fixture.table"],
             ),
             {"v": "valid"},
         )

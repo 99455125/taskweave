@@ -2,7 +2,7 @@
 
 from unittest.mock import patch
 
-from taskweave.infrastructure.storage import uid
+from taskweave.infrastructure.sqlite_storage import uid
 from tests._core_fixture import CoreFixture
 from tests.test_flow_execution import sequence, action
 
@@ -14,15 +14,14 @@ class FlowRecoveryTests(CoreFixture):
         return step
 
     def save_flow(self, task, root):
-        self.app.repo.tasks.save_flow(task, {"version": 2, "root": root}, self.app.repo.tasks.definition_hash(task))
-        self.app.repo.tasks.confirm_flow(task, self.app.repo.tasks.definition_hash(task))
+        self.app.repositories.tasks.save_flow(task, {"version": 2, "root": root}, self.app.repositories.tasks.definition_hash(task))
 
     def test_success_before_cursor_commit_advances_without_reexecution(self):
         task = self.task()
         first = self.confirmed_step(task)
         second = self.confirmed_step(task)
         self.save_flow(task, sequence({
-            "id": "repeat", "kind": "foreach", "items": {"literal": [0, 1]},
+            "id": "repeat", "kind": "foreach", "name": "列表遍历", "items": {"literal": [0, 1]},
             "body": sequence(action(first), node_id="body"),
         }, action(second)))
         run = self.app.create_run(task)

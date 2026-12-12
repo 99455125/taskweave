@@ -1,4 +1,4 @@
-"""Plugin package boundaries and compatibility, without external services."""
+"""Plugin package boundaries, without external services."""
 import ast
 import importlib
 import importlib.util
@@ -25,7 +25,6 @@ class PluginArchitectureTests(unittest.TestCase):
         self.assertEqual(violations, [])
 
     def test_playwright_responsibilities_have_independent_owners(self):
-        import taskweave_playwright as public
         owners = {
             'session': ('BrowserSession', 'page_for', '_live_context_targets'),
             'locators': ('locate', 'target_state', 'snapshot'),
@@ -39,7 +38,6 @@ class PluginArchitectureTests(unittest.TestCase):
                 self.assertIsNotNone(importlib.util.find_spec(canonical), canonical)
                 module = importlib.import_module(canonical)
                 for name in names:
-                    self.assertIs(getattr(public, name), getattr(module, name))
                     self.assertEqual(getattr(module, name).__module__, canonical)
 
     def test_session_and_results_do_not_depend_on_action_assembly(self):
@@ -52,27 +50,25 @@ class PluginArchitectureTests(unittest.TestCase):
                     self.assertNotIn(node.module, ('plugin', 'browser_actions', None))
 
     def test_tidb_execution_uses_shared_database_policy_without_package_back_edge(self):
-        import taskweave_tidb as public
         from taskweave_tidb import execution
         spec = importlib.util.find_spec('taskweave_tidb.database')
         self.assertIsNotNone(spec, 'shared database policy must not live in plugin assembly')
         database = importlib.import_module('taskweave_tidb.database')
         self.assertIs(execution.configuration, database.configuration)
-        self.assertIs(public.configuration, database.configuration)
-        self.assertIs(public.wire_value, database.wire_value)
         for node in ast.walk(ast.parse(Path(execution.__file__).read_text())):
             if isinstance(node, ast.ImportFrom) and node.level:
                 self.assertIsNotNone(node.module, 'execution must not import its package assembly')
 
-    def test_old_pickle_class_paths_and_new_round_trips(self):
-        import taskweave_playwright as public
-        for name, args in (('BrowserSession', ()), ('BrowserAction', ('page_title', 'Title', {}, {})),
-                           ('ReadTool', ('page_title', 'Title', {}, {})), ('FileResult', ('image/png',)),
-                           ('PlaywrightPlugin', ())):
-            cls = getattr(public, name)
-            legacy_global = f'ctaskweave_playwright\n{name}\n.'.encode()
-            self.assertIs(pickle.loads(legacy_global), cls)
-            self.assertIs(type(pickle.loads(pickle.dumps(cls(*args)))), cls)
+    def test_playwright_runtime_objects_round_trip_through_pickle(self):
+        from taskweave_playwright.browser_actions import BrowserAction, ReadTool
+        from taskweave_playwright.plugin import PlaywrightPlugin
+        from taskweave_playwright.results import FileResult
+        from taskweave_playwright.session import BrowserSession
+
+        for item in (BrowserSession(), BrowserAction('page_title', 'Title', {}, {}),
+                     ReadTool('page_title', 'Title', {}, {}), FileResult('image/png'),
+                     PlaywrightPlugin()):
+            self.assertIs(type(pickle.loads(pickle.dumps(item))), type(item))
 
     def test_declared_entry_points_register_all_plugins_without_resources(self):
         from importlib.metadata import EntryPoint
@@ -88,7 +84,7 @@ class PluginArchitectureTests(unittest.TestCase):
         registry = Registry(plugins)
         self.assertEqual(set(registry.versions), {
             'playwright', 'ocr', 'tidb', 'file', 'utility', 'process', 'ssh',
-            'baota_dashboard', 'wordpress', 'uniapp', 'wechat_dev', 'pdf', 'dataset', 'excel', 'nacos',
+            'bt_panel', 'wordpress', 'uniapp', 'miniprogram', 'pdf', 'dataset', 'excel', 'nacos', 'redis',
         })
 
     def test_host_sdk_does_not_import_optional_plugin_dependencies(self):

@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 from taskweave.application.service import Application
 from taskweave.core.validation import TaskError
-from taskweave.infrastructure.storage import uid
+from taskweave.infrastructure.sqlite_storage import uid
 
 
 def sample_image():
@@ -59,8 +59,8 @@ class OcrTests(unittest.TestCase):
         try:
             with tempfile.TemporaryDirectory() as home, Application(home) as app:
                 app.configure_plugin('playwright',True); app.configure_plugin('ocr',True)
-                env=app.repo.save_environment('test',{'playwright_headless':True,'loginurl':f'http://127.0.0.1:{server.server_port}/'})['environment_id']
-                task=app.repo.create_task('local OCR login')['task_id']
+                env=app.repositories.environments.save_environment('test',{'playwright_headless':True,'loginurl':f'http://127.0.0.1:{server.server_port}/'})['environment_id']
+                task=app.repositories.tasks.create_task('local OCR login')['task_id']
                 source='''async def run(ctx, inputs):
     await ctx.call("playwright.page_open", {"url": inputs["loginurl"]})
     image = await ctx.call("playwright.page_element_image", {"selector": "#ocr"})
@@ -72,11 +72,11 @@ class OcrTests(unittest.TestCase):
     return ctx.result(data={"logged_in":True})
 '''
                 caps=['playwright.page_open','playwright.page_element_image','ocr.recognize','playwright.page_fill','playwright.page_click','playwright.page_assert_url','playwright.page_assert_title']
-                step=app.repo.save_step(task, {'step_content':source,'capabilities':caps})
+                step=app.repositories.steps.save_step(task, {'step_content':source,'capabilities':caps})
                 run=app.trial_step(step['step_id'],{},uid(),env)
                 result=app.coordinator.wait(run['run_id'], timeout=60)
                 self.assertEqual(result['status'],'SUCCEEDED', result['attempts'])
-                self.assertEqual(app.repo.read_output(run['run_id'],step['step_id']),{'logged_in':True})
+                self.assertEqual(app.repositories.results.read_output(run['run_id'],step['step_id']),{'logged_in':True})
                 contexts = app.dispatch('context.read', {'step_id':step['step_id'], 'provider_id':'playwright.page', 'run_id':run['run_id']})
                 data = json.loads(contexts['items'][0]['content'])
                 elements = {item['id']:item for item in data['elements']}

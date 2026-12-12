@@ -210,7 +210,8 @@ class AuthoringFlow:
                 if exc.code != 'VALIDATION_EVIDENCE_INVALID':
                     raise
         status = 'confirmed' if confirmed is not None else 'manual'
-        return ConfirmationDecision(status if self.identity() == identity else 'stale', saved, identity)
+        return ConfirmationDecision(status if self.identity() == identity else 'stale',
+                                    confirmed if confirmed is not None else saved, identity)
 
     async def confirm_manual(self, decision: ConfirmationDecision, *, approved: bool,
                              environment_id: str | None) -> ConfirmationDecision:
@@ -220,10 +221,10 @@ class AuthoringFlow:
             return ConfirmationDecision('cancelled', decision.saved, decision.identity)
         if decision.status != 'manual':
             return decision
-        await self.call('step.confirm.manual', step_id=decision.saved['step_id'],
+        confirmed = await self.call('step.confirm.manual', step_id=decision.saved['step_id'],
                         expected_hash=decision.saved['content_hash'], environment_id=environment_id or None)
         return ConfirmationDecision('confirmed' if self.identity() == decision.identity else 'stale',
-                                    decision.saved, decision.identity)
+                                    confirmed, decision.identity)
 
     def content_candidate(self, saved: dict, proposal: dict, identity: Identity,
                           current_code: str | None) -> str:

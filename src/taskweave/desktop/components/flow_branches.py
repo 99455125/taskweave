@@ -8,9 +8,11 @@ from taskweave.core.validation import TaskError
 
 def split_branches(node):
     """Return independent editable case records and the default sequence."""
-    return deepcopy([{"id": case["id"], "condition": case["condition"], "then": case["body"],
-                      "values": {name: mapping[case["id"]] for name, mapping in node.get("outputs", {}).items()}}
-                     for case in node["cases"]]), deepcopy(node["default"]["body"])
+    cases = deepcopy(node["cases"])
+    for case in cases:
+        case["then"] = case.pop("body")
+        case["values"] = {name: deepcopy(mapping[case["id"]]) for name, mapping in node.get("outputs", {}).items()}
+    return cases, deepcopy(node["default"]["body"])
 
 
 def branch_output_values(node):
@@ -18,13 +20,13 @@ def branch_output_values(node):
     return list(node.get("outputs", {})), deepcopy({name: mapping[node["default"]["id"]] for name, mapping in node.get("outputs", {}).items()})
 
 
-def new_branch(*, values=None):
+def new_branch(number=1, *, values=None):
     """Create an empty, initially nonmatching case with explicit output bindings.
 
     Existing public outputs must be supplied by the caller before saving. This
     function does not infer an output value or silently substitute null.
     """
-    return {"id": str(uuid4()),
+    return {"id": str(uuid4()), "name": f"分支 {number}",
             "condition": {"op": "eq", "left": {"literal": False}, "right": {"literal": True}},
             "then": {"id": str(uuid4()), "kind": "sequence", "children": []},
             "values": deepcopy(values) if values is not None else {}}
@@ -36,11 +38,11 @@ def _check_index(cases, index):
 
 
 def _reorder(cases, contents):
-    return [{**deepcopy(case), **deepcopy(content)} for case, content in zip(cases, contents)]
+    return [{"id": case["id"], **deepcopy(content)} for case, content in zip(cases, contents)]
 
 
 def _content(case):
-    return {name: case[name] for name in ("condition", "then", "values")}
+    return {key: value for key, value in case.items() if key != "id"}
 
 
 def move_branch(cases, index, target):
@@ -87,10 +89,13 @@ def build_branches(original_node, cases, fallback, output_names, *, fallback_val
     if fallback.get("kind") != "sequence":
         raise TaskError("FORM_INVALID", "默认分支必须是步骤分组")
 
-    fallback_id = original_node.get("default", {}).get("id", original_node["id"] + "-default")
-    result = {"id": original_node["id"], "kind": "if", "parallel": original_node.get("parallel", False),
-              "cases": [{"id": case["id"], "condition": deepcopy(case["condition"]), "body": deepcopy(case["then"])} for case in cases],
-              "default": {"id": fallback_id, "body": deepcopy(fallback)}}
+    fallback_id = original_node["default"]["id"]
+    result = deepcopy(original_node)
+    result["cases"] = deepcopy(cases)
+    for case in result["cases"]:
+        case["body"] = case.pop("then")
+        del case["values"]
+    result["default"]["body"] = deepcopy(fallback)
     if names or "outputs" in original_node:
         result["outputs"] = {name: {**{case["id"]: deepcopy(case["values"][name]) for case in cases},
                                    fallback_id: deepcopy(fallback_values[name])} for name in names}

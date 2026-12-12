@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from taskweave.application.service import Application
 from taskweave.core.validation import TaskError
-from taskweave.desktop.chat import parse_chat_reply, parse_goal_reply
+from taskweave.presentation.chat import parse_chat_reply, parse_goal_reply
 
 SOURCE = 'async def run(ctx, inputs):\n    return ctx.result(data=inputs)\n'
 
@@ -37,17 +37,17 @@ class WebChatTests(unittest.TestCase):
 
     def test_chinese_context_uses_utf8_budget(self):
         with tempfile.TemporaryDirectory() as home, Application(home) as app:
-            task = app.repo.create_task('中文')['task_id']
-            step = app.repo.save_step(task, {'step_content': SOURCE})
-            result = app.dispatch('step.generate', {'step_id':step['step_id'], 'expected_hash':step['content_hash'], 'export_only':True, 'contexts':[{'kind':'text', 'content':'中文'*6000}]})
+            task = app.repositories.tasks.create_task('中文')['task_id']
+            step = app.repositories.steps.save_step(task, {'step_content': SOURCE})
+            result = app.dispatch('step.generate', {'step_id':step['step_id'], 'expected_hash':step['content_hash'], 'export_only':True, 'contexts':[{'captures': [{'items': [{'kind':'text', 'content':'中文'*6000}]}]}]})
             self.assertIn('中文'*6000, result['prompt'])
             self.assertIn(r'\u0020', result['prompt'])
             self.assertIn(r'\"ok\"', result['prompt'])
 
     def test_oversized_history_keeps_latest_two_rounds(self):
         with tempfile.TemporaryDirectory() as home, Application(home) as app:
-            task = app.repo.create_task('history')['task_id']
-            step = app.repo.save_step(task, {'step_content': SOURCE})
+            task = app.repositories.tasks.create_task('history')['task_id']
+            step = app.repositories.steps.save_step(task, {'step_content': SOURCE})
             history = []
             for index in range(5):
                 history.extend([{'role':'user','content':'round-'+str(index)+' '+('x'*40000)}, {'role':'assistant','content':'reply-'+str(index)}])
@@ -60,15 +60,16 @@ class WebChatTests(unittest.TestCase):
 
     def test_selected_history_is_not_silently_dropped_when_it_does_not_fit(self):
         with tempfile.TemporaryDirectory() as home, Application(home) as app:
-            task = app.repo.create_task('history fallback')['task_id']
-            step = app.repo.save_step(task, {'step_content': SOURCE})
+            app.ai_settings.update(500)
+            task = app.repositories.tasks.create_task('history budget')['task_id']
+            step = app.repositories.steps.save_step(task, {'step_content': SOURCE})
             history = []
             for index in range(3):
                 historical = {
                     'step_description': 'repeated goal', 'step_content': SOURCE,
                     'input_schema': {}, 'output_schema': {}, 'available_variables': [],
                     'repair_notes': 'round-' + str(index),
-                    'contexts': [{'kind':'text', 'content':'x' * 300000}],
+                    'contexts': [{'captures': [{'items': [{'kind':'text', 'content':'x' * 300000}]}]}],
                 }
                 history.extend([
                     {'role':'user', 'content':json.dumps(historical)},
@@ -84,8 +85,8 @@ class WebChatTests(unittest.TestCase):
 
     def test_history_static_field_deduplication_is_optional(self):
         with tempfile.TemporaryDirectory() as home, Application(home) as app:
-            task = app.repo.create_task('deduplicate')['task_id']
-            step = app.repo.save_step(task, {'step_content': SOURCE})
+            task = app.repositories.tasks.create_task('deduplicate')['task_id']
+            step = app.repositories.steps.save_step(task, {'step_content': SOURCE})
             prior = {'step_description':'old goal', 'step_content':'old source', 'input_schema':{}, 'output_schema':{}, 'available_variables':[], 'repair_notes':'keep me'}
             app.authoring.conversations[step['step_id']] = [{'role':'user', 'content':json.dumps(prior)}, {'role':'assistant', 'content':'old reply'}]
             common = {'step_id':step['step_id'], 'expected_hash':step['content_hash'], 'export_only':True, 'use_history':True, 'history_rounds':1}
@@ -99,8 +100,8 @@ class WebChatTests(unittest.TestCase):
 
     def test_full_current_context_above_old_limit_is_not_compacted(self):
         with tempfile.TemporaryDirectory() as home, Application(home) as app:
-            task = app.repo.create_task('large current context')['task_id']
-            step = app.repo.save_step(task, {'step_content': SOURCE})
+            task = app.repositories.tasks.create_task('large current context')['task_id']
+            step = app.repositories.steps.save_step(task, {'step_content': SOURCE})
             snapshot = {
                 'captured_at': 'now',
                 'elements': [
@@ -109,21 +110,21 @@ class WebChatTests(unittest.TestCase):
                 ],
             }
             context = {'kind':'text', 'mime_type':'application/json', 'source':'playwright.page', 'content':json.dumps(snapshot, ensure_ascii=False)}
-            result = app.dispatch('step.generate', {'step_id':step['step_id'], 'expected_hash':step['content_hash'], 'export_only':True, 'contexts':[context]})
+            result = app.dispatch('step.generate', {'step_id':step['step_id'], 'expected_hash':step['content_hash'], 'export_only':True, 'contexts':[{'captures': [{'items': [context]}]}]})
             sent = json.loads(result['messages'][-1]['content'])
-            received = json.loads(sent['contexts'][0]['content'])
+            received = json.loads(sent['contexts'][0]['captures'][0]['items'][0]['content'])
             self.assertEqual(len(received['elements']), 600)
             self.assertEqual(received['elements'][-1]['selector']['value'], '#captcha-599')
 
     def test_no_key_export_with_plugin_channel_and_optional_history(self):
         with tempfile.TemporaryDirectory() as home, Application(home) as app:
-            task = app.repo.create_task('网页生成')['task_id']
+            task = app.repositories.tasks.create_task('网页生成')['task_id']
             app.dispatch('plugin.configure', {'plugin_id':'playwright', 'enabled':True})
             capabilities = [key for key in app.registry.actions if key.startswith('playwright.')]
             self.assertTrue(capabilities)
-            step = app.repo.save_step(task, {'name': '搜索', 'step_content': SOURCE, 'capabilities': capabilities})
+            step = app.repositories.steps.save_step(task, {'name': '搜索', 'step_content': SOURCE, 'capabilities': capabilities})
             app.authoring.conversations[step['step_id']] = [{'role':'user', 'content':'上一轮失败说明'}]
-            args = {'step_id':step['step_id'], 'expected_hash':step['content_hash'], 'export_only':True, 'contexts':[{'kind':'text','content':'最新页面快照'}]}
+            args = {'step_id':step['step_id'], 'expected_hash':step['content_hash'], 'export_only':True, 'contexts':[{'captures': [{'items': [{'kind':'text','content':'最新页面快照'}]}]}]}
             result = app.dispatch('step.generate', args)
             self.assertIn('不能访问用户本机', result['prompt'])
             self.assertIn('最新页面快照', result['prompt'])
@@ -135,4 +136,4 @@ class WebChatTests(unittest.TestCase):
             self.assertIn('沿用页面', repaired['prompt'])
             self.assertIn('BROWSER_TIMEOUT', repaired['prompt'])
             self.assertEqual(len(app.authoring.conversations[step['step_id']]), 1)
-            self.assertEqual(app.repo.step(step['step_id'])['step_content'], SOURCE)
+            self.assertEqual(app.repositories.steps.step(step['step_id'])['step_content'], SOURCE)

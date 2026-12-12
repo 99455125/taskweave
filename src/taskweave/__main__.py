@@ -20,7 +20,6 @@ def main(argv=None):
         "--home", help="Local data directory; otherwise TASKWEAVE_HOME/platform default"
     )
     sub = parser.add_subparsers(dest="command")
-    sub.add_parser("demo", help="Run and validate the five-step SQLite example")
     workbench = sub.add_parser(
         "workbench", help="Start the cross-platform native workbench"
     )
@@ -132,10 +131,6 @@ def main(argv=None):
                         args.plugin_id, args.action == "enable"
                     )
                 print(json.dumps(result, ensure_ascii=False, indent=2))
-            elif args.command == "demo":
-                from taskweave.application.demo import run_demo
-
-                print(json.dumps(run_demo(app), ensure_ascii=False, indent=2))
             else:
                 from taskweave.infrastructure.http import make_server
 

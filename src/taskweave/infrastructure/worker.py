@@ -15,6 +15,7 @@ from taskweave.core.validation import (
     dumps,
 )
 from taskweave.infrastructure.privacy import redact
+from taskweave.infrastructure.resource_sessions import PluginContext, Resources
 from taskweave.infrastructure.storage import Results
 from taskweave.infrastructure.sqlite_storage import now, uid
 
@@ -30,10 +31,6 @@ def load_registry(path, home):
 def load_factory(path):
     module, name = path.split(":", 1)
     return getattr(importlib.import_module(module), name)
-
-
-# Compatibility exports for existing host integrations.
-from taskweave.infrastructure.resource_sessions import PluginContext, Resources
 
 
 async def list_plugin_context_targets(plugin, provider_id, ctx, request):
@@ -74,6 +71,7 @@ class StepContext:
         metadata = {'action_id': action_id, 'action_index': action_index, 'effect': action.spec.effect}
         metadata.update({key: redact(inputs[key]) for key in ('selector', 'role') if key in inputs})
         started = time.monotonic()
+        previous_effect = self.effect
         self.context.emit('ActionStarted', metadata)
         try:
             self.phase = "preflight"
@@ -93,6 +91,9 @@ class StepContext:
             self.context.emit('ActionObserved', {**metadata, 'elapsed_ms': round((time.monotonic()-started)*1000)})
             return output
         except Exception as exc:
+            if (self.phase == "execute" and action.spec.effect == "WRITE"
+                    and isinstance(exc, TaskError) and getattr(exc, "effect_not_applied", False) is True):
+                self.effect = previous_effect
             self.context.emit('ActionFailed', {**metadata, 'phase': self.phase, 'error_code': getattr(exc, 'code', type(exc).__name__), 'elapsed_ms': round((time.monotonic()-started)*1000)})
             raise
 

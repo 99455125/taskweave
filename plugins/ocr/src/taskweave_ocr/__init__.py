@@ -73,7 +73,7 @@ class Recognize:
 
 class OcrPlugin:
     def manifest(self):
-        return {'id':'ocr','api_version':1,'package_version':'0.1.0','core_requires':'>=0.1,<1','dependencies':{},
+        return {'id':'ocr','api_version':1,'package_version':'0.1.0','core_requires':'>=0.0.1,<1','dependencies':{},
                 'resource_descriptions':{'ocr.engine':'本地 OCR 模型及识别线程'},
                 'config_variables':[{'key':'ocr_beta','type':'boolean','default':False,'required':False,'description':'使用备选本地模型；不影响其他任务。'}]}
     def actions(self):

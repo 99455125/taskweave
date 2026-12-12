@@ -7,11 +7,35 @@ from nicegui import ui
 from taskweave.core.validation import TaskError
 
 
+class NameDescriptionForm:
+    def __init__(self, record, label, on_change):
+        self.label = label
+        self.has_description = 'description' in record
+        with ui.row().classes('w-full items-start gap-3'):
+            self.name = ui.input(f'{label}名称', value=record['name']).props('required').classes('grow')
+            self.description = ui.input(f'{label}说明（可选）', value=record.get('description', '')).classes('grow')
+        self.name.on_value_change(lambda _: on_change())
+        def description_changed(_):
+            self.has_description = True
+            on_change()
+        self.description.on_value_change(description_changed)
+
+    def value(self):
+        name = (self.name.value or '').strip()
+        if not name:
+            raise TaskError('FORM_INVALID', f'{self.label}名称不能为空')
+        result = {'name': name}
+        if self.description.value or self.has_description:
+            result['description'] = self.description.value or ''
+        return result
+
+
 class OperandForm:
     def __init__(self, value, steps, controls, label="值", *, on_change=None, required=False, sequence_nodes=None):
         self.required = required
         self.sequence_nodes = sequence_nodes
         ref = value.get("ref", {}) if isinstance(value, dict) else {}
+        self.initial_ref = ref
         source = ref.get("source", None if required and not value else "literal")
         with ui.column().classes("tw-flow-operand w-full gap-2") as root:
             self.root = root
@@ -23,7 +47,7 @@ class OperandForm:
                                     value=source, label="来源").classes("w-full")
             self.literal = ui.input("固定值（文本或 JSON）", value=json.dumps(value.get("literal"), ensure_ascii=False)
                                     if "literal" in value else "null").classes("w-full")
-            self.step = ui.select(steps, value=ref.get("step_id"), label="步骤").classes("w-full")
+            self.step = ui.select(steps, value=ref.get("step_id") if source == "step" else None, label="步骤").classes("w-full")
             self.task_node = ui.select({key: item['name'] for key, item in (sequence_nodes or {}).items()},
                                        value=ref.get('node_id') if source == 'node' else None, label='来源任务').classes('w-full')
             children = (sequence_nodes or {}).get(self.task_node.value, {}).get('steps', {})
@@ -31,7 +55,7 @@ class OperandForm:
             def change_task(event):
                 self.child_step.set_options((sequence_nodes or {}).get(event.value, {}).get('steps', {}), value=None)
             self.task_node.on_value_change(change_task)
-            self.node = ui.select(controls, value=ref.get("node_id"), label="控制块").classes("w-full")
+            self.node = ui.select(controls, value=ref.get("node_id") if source in {"loop", "branch"} else None, label="控制块").classes("w-full")
             self.output = ui.input("输出名称", value=ref.get("output", "data")).classes("w-full")
             self.field = ui.select({"item": "当前项", "index": "当前索引", "state": "循环状态"},
                                    value=ref.get("field", "item"), label="循环变量").classes("w-full")
@@ -56,8 +80,8 @@ class OperandForm:
         self.child_step.set_visibility(source == "node")
         self.field.set_visibility(source == "loop")
         self.pointer.set_visibility(bool(source) and source != "literal")
-        self.item_pointer.set_visibility(source == "step")
-        self.loop_node.set_visibility(source == "step")
+        self.item_pointer.set_visibility(source in {"step", "node"})
+        self.loop_node.set_visibility(source in {"step", "node"})
 
     def value(self):
         source = self.source.value
@@ -69,17 +93,28 @@ class OperandForm:
             except (TypeError, ValueError):
                 value = self.literal.value
             return {"literal": value}
-        ref = {"source": source, "pointer": self.pointer.value or ""}
+        initial = self.initial_ref if self.initial_ref.get("source") == source else {}
+        ref = {"source": source}
+        if self.pointer.value or "pointer" in initial:
+            ref["pointer"] = self.pointer.value or ""
         if source == "step":
-            ref.update(step_id=self.step.value, output=self.output.value or "data")
-            if self.item_pointer.value:
-                ref.update(item_pointer=self.item_pointer.value, loop_node_id=self.loop_node.value)
+            ref["step_id"] = self.step.value
+            if self.output.value != "data" or "output" in initial:
+                ref["output"] = self.output.value or "data"
         elif source == "node":
             ref.update(node_id=self.task_node.value, step_id=self.child_step.value, output=self.output.value or "data")
         elif source == "loop":
             ref.update(node_id=self.node.value, field=self.field.value)
         elif source == "branch":
             ref.update(node_id=self.node.value, output=self.output.value)
+        if source in {"step", "node"}:
+            pointer, loop = self.item_pointer.value or "", self.loop_node.value
+            if (pointer, loop) == (initial.get("item_pointer", ""), initial.get("loop_node_id")):
+                ref.update({key: initial[key] for key in ("item_pointer", "loop_node_id") if key in initial})
+            elif pointer or loop:
+                if not loop:
+                    raise TaskError("FORM_INVALID", "请选择投影所属循环")
+                ref.update(item_pointer=pointer, loop_node_id=loop)
         return {"ref": ref}
 
 
@@ -159,6 +194,7 @@ class ControlForm:
             return
         self.node = node
         self.on_change = None
+        self.details = NameDescriptionForm(node, "节点", self._changed)
         self.condition = self.items = self.mode = self.limit = None
         self.mappings = []
         if node["kind"] == "loop":
@@ -218,13 +254,14 @@ class ControlForm:
                     raise TaskError("FORM_INVALID", "映射名称不能为空或重复")
                 mapped[name] = row[1].value()
             changes[field] = mapped
+        changes.update(self.details.value())
         return changes
 
 
 async def edit_control(node, steps, controls):
     """Return edited fields, or None if the dialog was cancelled."""
     with ui.dialog() as dialog, ui.card().classes("w-[min(92vw,760px)] max-h-[90vh] overflow-y-auto"):
-        ui.label({"if": "设置条件分支", "foreach": "设置列表遍历", "loop": "设置条件循环"}[node["kind"]]).classes("text-lg font-semibold")
+        ui.label(node["name"]).classes("text-lg font-semibold")
         form = ControlForm(node, steps, controls)
         def submit():
             try:

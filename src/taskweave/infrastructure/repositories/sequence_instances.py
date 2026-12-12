@@ -56,17 +56,51 @@ class SequenceInstances:
             raise TaskError("SEQUENCE_INSTANCE_REQUIRED")
         return found[0]["execution_path"]
 
-    def attach_child(self, sequence_run_id, node_id, run_id, inputs, step_inputs):
+    def attach_child(self, sequence_run_id, node_id, run_id, inputs, step_inputs, *, guided=False):
         path = self._path(sequence_run_id, node_id)
         with self.store.transaction() as db:
             row = db.execute("SELECT run_id FROM sequence_instances WHERE sequence_run_id=? AND execution_path=?",
                              (sequence_run_id, path)).fetchone()
             if row["run_id"] is not None:
                 raise TaskError("SEQUENCE_CHILD_EXISTS")
-            db.execute("""UPDATE sequence_instances SET run_id=?,status='RUNNING',
+            db.execute("""UPDATE sequence_instances SET run_id=?,status=?,
                 resolved_inputs_json=?,resolved_step_inputs_json=?,updated_at=?
                 WHERE sequence_run_id=? AND execution_path=?""",
-                (run_id, dumps(inputs), dumps(step_inputs), now(), sequence_run_id, path))
+                (run_id, "WAITING_CONFIRMATION" if guided else "RUNNING",
+                 dumps(inputs), dumps(step_inputs), now(), sequence_run_id, path))
+
+    def approve_trial(self, run_id, paths, command_id):
+        payload = dumps({"execution_paths": paths})
+        with self.store.transaction() as db:
+            previous = db.execute("SELECT sequence_run_id,kind,payload_json FROM sequence_commands WHERE command_id=?",
+                                  (command_id,)).fetchone()
+            if previous:
+                if tuple(previous) != (run_id, "trial.approve", payload):
+                    raise TaskError("COMMAND_CONFLICT")
+                return
+            run = db.execute("""SELECT status,stop_intent,json_extract(snapshot_json,'$.guided') AS guided
+                                FROM sequence_runs WHERE sequence_run_id=?""", (run_id,)).fetchone()
+            if run is None:
+                raise TaskError("SEQUENCE_RUN_NOT_FOUND")
+            if (not run["guided"] or run["stop_intent"] or
+                    run["status"] not in {"RUNNING", "WAITING_CONFIRMATION", "WAITING_INPUT", "BLOCKED", "PAUSED"}):
+                raise TaskError("SEQUENCE_STATE_INVALID")
+            updated = db.execute("""UPDATE sequence_instances SET status='RUNNING',updated_at=?
+                                    WHERE sequence_run_id=? AND kind='action' AND run_id IS NOT NULL
+                                    AND status='WAITING_CONFIRMATION'
+                                    AND execution_path IN (SELECT value FROM json_each(?))""",
+                                 (now(), run_id, dumps(paths)))
+            if updated.rowcount != len(paths):
+                raise TaskError("SEQUENCE_CONFIRMATION_STALE", "待确认的任务已变化，请查看当前调试进度")
+            db.execute("INSERT INTO sequence_commands VALUES(?,?,?,'trial.approve',?,'done',NULL,?)",
+                       (command_id, run_id, paths[0], payload, now()))
+            db.execute("UPDATE sequence_runs SET status='RUNNING',updated_at=? WHERE sequence_run_id=?",
+                       (now(), run_id))
+
+    def record_mapping_error(self, run_id, path, field, step_id, error_code):
+        self.store.execute("""UPDATE sequence_instances SET payload_json=?
+                              WHERE sequence_run_id=? AND execution_path=?""",
+                           (dumps({"field": field, "step_id": step_id, "error_code": error_code}), run_id, path))
 
     def set_node_status(self, run_id, identity, status, error_code=None):
         path = self._path(run_id, identity)

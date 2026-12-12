@@ -132,4 +132,4 @@ class StepActions:
                 count = sum(item['validation_state'] == 'VALIDATED' for item in refreshed if item['step_id'] in ids)
                 return StepActionResult(candidate['step_id'], 'partial', failures=[dict(index=index, step=candidate, reason=str(exc))], confirmed_count=count, total=len(current))
             if not self.is_current(): return None
-        return StepActionResult()
+        return StepActionResult(confirmed_count=len(current), total=len(current))

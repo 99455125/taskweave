@@ -132,6 +132,7 @@ class EnvironmentSession:
         return next((item for item in environments if item['environment_id'] == self.selected_environment_id), None)
 
     def mount(self, selected):
+        self.form_token = object()
         self.draft = EnvironmentDraft(selected)
         if selected:
             self.selected_environment_id = selected['environment_id']
@@ -139,12 +140,16 @@ class EnvironmentSession:
     def create(self, expected_view=None):
         if expected_view is not None and not self.same_render(expected_view):
             return False
+        self.generation += 1
+        self.form_token = None
         self.selected_environment_id, self.creating = None, True
         return True
 
     def select(self, environment_id, expected_view=None):
         if expected_view is not None and not self.same_render(expected_view):
             return False
+        self.generation += 1
+        self.form_token = None
         self.selected_environment_id, self.creating = environment_id, False
         return True
 

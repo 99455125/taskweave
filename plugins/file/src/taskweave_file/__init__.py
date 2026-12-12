@@ -94,7 +94,7 @@ class ReadFile:
 
 class FilePlugin:
     def manifest(self):
-        return {'id': 'file', 'api_version': 1, 'package_version': '0.1.0', 'core_requires': '>=0.1,<1',
+        return {'id': 'file', 'api_version': 1, 'package_version': '0.1.0', 'core_requires': '>=0.0.1,<1',
                 'config_variables': [{'key': 'file_root', 'type': 'string', 'required': True,
                                      'description': '明确允许读取的本地目录；相对文件路径与符号链接不得逃逸此目录'}]}
     def actions(self): return {'file.read': ReadFile()}

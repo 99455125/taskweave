@@ -50,6 +50,11 @@ def convert_flow(graph):
     if not isinstance(graph, dict) or set(graph) != {'version', 'root'} or graph['version'] != 2:
         raise ValueError('Unknown flow format requires review')
 
+    def fill_name(record, default):
+        name = record.get('name')
+        if name is None or isinstance(name, str) and not name.strip():
+            record['name'] = default
+
     def node(value):
         kind = value['kind']
         if kind == 'sequence':
@@ -62,9 +67,14 @@ def convert_flow(graph):
                     raise ValueError('Unknown historical conditional fields require review')
                 value['cases'] = [{'id': 'then', 'condition': value.pop('condition'), 'body': value.pop('then')}]
                 value['default'] = {'id': 'else', 'body': value.pop('else')}
-            for branch in [*value['cases'], value['default']]:
+            fill_name(value, '条件分支')
+            for index, branch in enumerate(value['cases'], 1):
+                fill_name(branch, f'分支 {index}')
                 node(branch['body'])
+            fill_name(value['default'], '否则')
+            node(value['default']['body'])
         elif kind in {'foreach', 'loop'}:
+            fill_name(value, '列表遍历' if kind == 'foreach' else '条件循环')
             node(value['body'])
         elif kind != 'action':
             raise ValueError('Unknown flow node requires review')
@@ -227,7 +237,7 @@ def maintain_control_json(db, *, evidence=None, audit=None):
         original = json.loads(raw)
         flow = checked_flow(original, steps)
         if flow != original:
-            db.execute("UPDATE tasks SET graph_json=?,flow_validation_state='DRAFT',flow_verified_hash=NULL WHERE task_id=?", (dumps(flow), task_id))
+            db.execute("UPDATE tasks SET graph_json=? WHERE task_id=?", (dumps(flow), task_id))
 
     for run_id, raw, cursor_raw in db.execute('SELECT run_id,definition_json,flow_cursor_json FROM task_runs').fetchall():
         if raw is None:
@@ -289,7 +299,6 @@ def maintain_control_json(db, *, evidence=None, audit=None):
             {'id': step['step_id'], 'kind': 'action', 'step_id': step['step_id']} for step in steps]}})
         candidate['flow'] = checked_flow(flow, steps)
         candidate['format'] = 'taskweave-task-3'
-        candidate['flow_validation_state'] = 'DRAFT'
         if candidate != json.loads(raw):
             db.execute('UPDATE plan_generations SET candidate_json=? WHERE generation_id=?', (dumps(candidate), identity))
     repair_definition_hashes(db, evidence, audit)
@@ -333,8 +342,7 @@ def rebuild(source, destination, kind, *, definition_evidence=None, audit=None):
                         continue
                     columns = [r[1] for r in target.execute(f'PRAGMA table_info({quote(table)})')]
                     old_columns = [r[1] for r in snapshot.execute(f'PRAGMA table_info({quote(table)})')]
-                    obsolete = {'version'} if table == 'plugin_table_schemas' else set()
-                    if not set(columns) <= set(old_columns) or set(old_columns) - set(columns) - obsolete:
+                    if set(columns) != set(old_columns):
                         raise ValueError(f'{table}: business columns differ; reviewed conversion required')
                     names = ','.join(map(quote, columns))
                     rows = snapshot.execute(f'SELECT {names} FROM {quote(table)}')
